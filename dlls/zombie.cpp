@@ -49,6 +49,7 @@ public:
 	void AlertSound( void );
 	void IdleSound( void );
 	void AttackSound( void );
+	void DeathSound( void );
 
 	static const char *pAttackSounds[];
 	static const char *pIdleSounds[];
@@ -155,6 +156,14 @@ void CZombie::PainSound( void )
 
 	if( RANDOM_LONG( 0, 5 ) < 2 )
 		EMIT_SOUND_DYN( ENT( pev ), CHAN_VOICE, RANDOM_SOUND_ARRAY( pPainSounds ), 1.0, ATTN_NORM, 0, pitch );
+}
+void CZombie::DeathSound( void )
+{
+	switch ( RANDOM_LONG(0,1) )
+	{
+		case 0: EMIT_SOUND( ENT(pev), CHAN_VOICE, "zombie/zo_death1.wav", 1, ATTN_NORM ); break;
+		case 1: EMIT_SOUND( ENT(pev), CHAN_VOICE, "zombie/zo_death2.wav", 1, ATTN_NORM ); break;
+	}
 }
 
 void CZombie::AlertSound( void )
@@ -294,6 +303,9 @@ void CZombie::Precache()
 	PRECACHE_SOUND_ARRAY( pIdleSounds );
 	PRECACHE_SOUND_ARRAY( pAlertSounds );
 	PRECACHE_SOUND_ARRAY( pPainSounds );
+	PRECACHE_SOUND ("zombie/zo_death1.wav");
+    PRECACHE_SOUND ("zombie/zo_death2.wav");
+
 }
 
 //=========================================================
