@@ -285,9 +285,10 @@ void CHGrunt::GibMonster( void )
 
 		CBaseEntity *pGun;
 
-		if( FBitSet( pev->weapons, HGRUNT_SHOTGUN ) )
+				if( FBitSet( pev->weapons, HGRUNT_SHOTGUN ) )
 		{
 			pGun = DropItem( "weapon_shotgun", vecGunPos, vecGunAngles );
+			DropItem( "item_healthkit", BodyTarget( pev->origin ), vecGunAngles );
 		}
 		else
 		{
@@ -308,6 +309,9 @@ void CHGrunt::GibMonster( void )
 				pGun->pev->velocity = Vector( RANDOM_FLOAT( -100, 100 ), RANDOM_FLOAT( -100, 100 ), RANDOM_FLOAT( 200, 300 ) );
 				pGun->pev->avelocity = Vector( 0, RANDOM_FLOAT( 200, 400 ), 0 );
 			}
+			DropItem( "item_battery", BodyTarget( pev->origin ), vecGunAngles );
+		}
+
 		}
 	}
 
@@ -863,6 +867,7 @@ void CHGrunt::HandleAnimEvent( MonsterEvent_t *pEvent )
 				if( FBitSet( pev->weapons, HGRUNT_SHOTGUN ) )
 				{
 					 DropItem( "weapon_shotgun", vecGunPos, vecGunAngles );
+					 DropItem( "item_healthkit", BodyTarget( pev->origin ), vecGunAngles );
 				}
 				else
 				{
@@ -872,6 +877,7 @@ void CHGrunt::HandleAnimEvent( MonsterEvent_t *pEvent )
 				if( FBitSet( pev->weapons, HGRUNT_GRENADELAUNCHER ) )
 				{
 					DropItem( "ammo_ARgrenades", BodyTarget( pev->origin ), vecGunAngles );
+					DropItem( "item_battery", BodyTarget( pev->origin ), vecGunAngles );
 				}
 			}
 		}
@@ -894,7 +900,7 @@ void CHGrunt::HandleAnimEvent( MonsterEvent_t *pEvent )
 			break;
 		case HGRUNT_AE_GREN_LAUNCH:
 		{
-			EMIT_SOUND( ENT( pev ), CHAN_WEAPON, "weapons/glauncher.wav", 0.8, ATTN_NORM );
+			EMIT_SOUND( ENT( pev ), CHAN_WEAPON, "hgrunt/gr_glauncher.wav", 0.8, ATTN_NORM );
 			CGrenade::ShootContact( pev, GetGunPosition(), m_vecTossVelocity );
 			m_fThrowGrenade = FALSE;
 			if( g_iSkillLevel == SKILL_HARD )
@@ -929,7 +935,7 @@ void CHGrunt::HandleAnimEvent( MonsterEvent_t *pEvent )
 			{
 				Shotgun();
 
-				EMIT_SOUND( ENT( pev ), CHAN_WEAPON, "weapons/sbarrel1.wav", 1, ATTN_NORM );
+				EMIT_SOUND( ENT( pev ), CHAN_WEAPON, "hgrunt/gr_shotgun1.wav", 1, ATTN_NORM );
 			}
 
 			CSoundEnt::InsertSound( bits_SOUND_COMBAT, pev->origin, 384, 0.3 );
@@ -1049,20 +1055,42 @@ void CHGrunt::Precache()
 	PRECACHE_SOUND( "hgrunt/gr_die1.wav" );
 	PRECACHE_SOUND( "hgrunt/gr_die2.wav" );
 	PRECACHE_SOUND( "hgrunt/gr_die3.wav" );
+	PRECACHE_SOUND( "hgrunt/gr_die4.wav" );
+	PRECACHE_SOUND( "hgrunt/gr_die5.wav" );
+	PRECACHE_SOUND( "hgrunt/gr_die6.wav" );
+	PRECACHE_SOUND( "hgrunt/gr_die7.wav" );
+	PRECACHE_SOUND( "hgrunt/gr_die8.wav" );
+	PRECACHE_SOUND( "hgrunt/gr_die9.wav" );
+	PRECACHE_SOUND( "hgrunt/gr_die10.wav" );
+	PRECACHE_SOUND( "hgrunt/gr_die11.wav" );
+	PRECACHE_SOUND( "hgrunt/gr_die12.wav" );
+	PRECACHE_SOUND( "hgrunt/gr_die13.wav" );
+	PRECACHE_SOUND( "hgrunt/gr_die14.wav" );
+	PRECACHE_SOUND( "hgrunt/gr_die15.wav" );
+	PRECACHE_SOUND( "hgrunt/gr_die16.wav" );
+	PRECACHE_SOUND( "hgrunt/gr_die17.wav" );
+	PRECACHE_SOUND( "hgrunt/gr_die18.wav" );
+	PRECACHE_SOUND( "hgrunt/gr_die19.wav" );
+	PRECACHE_SOUND( "hgrunt/gr_die20.wav" );
 
 	PRECACHE_SOUND( "hgrunt/gr_pain1.wav" );
 	PRECACHE_SOUND( "hgrunt/gr_pain2.wav" );
 	PRECACHE_SOUND( "hgrunt/gr_pain3.wav" );
 	PRECACHE_SOUND( "hgrunt/gr_pain4.wav" );
 	PRECACHE_SOUND( "hgrunt/gr_pain5.wav" );
+	PRECACHE_SOUND( "hgrunt/gr_pain6.wav" );
+	PRECACHE_SOUND( "hgrunt/gr_pain7.wav" );
+	PRECACHE_SOUND( "hgrunt/gr_pain8.wav" );
+	PRECACHE_SOUND( "hgrunt/gr_pain9.wav" );
+	PRECACHE_SOUND( "hgrunt/gr_pain10.wav" );
 
 	PRECACHE_SOUND( "hgrunt/gr_reload1.wav" );
 
-	PRECACHE_SOUND( "weapons/glauncher.wav" );
+	PRECACHE_SOUND( "hgrunt/gr_glauncher.wav" );
 
-	PRECACHE_SOUND( "weapons/sbarrel1.wav" );
+	PRECACHE_SOUND( "hgrunt/gr_shotgun1.wav" );
 
-	PRECACHE_SOUND( "zombie/claw_miss2.wav" );// because we use the basemonster SWIPE animation event
+	PRECACHE_SOUND( "hgrunt/gr_miss1.wav" );// because we use the basemonster SWIPE animation event
 
 	// get voice pitch
 	if( RANDOM_LONG( 0, 1 ) )
@@ -1165,47 +1193,54 @@ void CHGrunt::PainSound( void )
 			}
 		}
 #endif
-		switch( RANDOM_LONG( 0, 6 ) )
-		{
-		case 0:	
-			EMIT_SOUND( ENT( pev ), CHAN_VOICE, "hgrunt/gr_pain3.wav", 1, ATTN_NORM );	
-			break;
-		case 1:
-			EMIT_SOUND( ENT( pev ), CHAN_VOICE, "hgrunt/gr_pain4.wav", 1, ATTN_NORM );	
-			break;
-		case 2:
-			EMIT_SOUND( ENT( pev ), CHAN_VOICE, "hgrunt/gr_pain5.wav", 1, ATTN_NORM );	
-			break;
-		case 3:
-			EMIT_SOUND( ENT( pev ), CHAN_VOICE, "hgrunt/gr_pain1.wav", 1, ATTN_NORM );	
-			break;
-		case 4:
-			EMIT_SOUND( ENT( pev ), CHAN_VOICE, "hgrunt/gr_pain2.wav", 1, ATTN_NORM );	
-			break;
-		}
-
-		m_flNextPainTime = gpGlobals->time + 1;
+	 switch( RANDOM_LONG( 0, 9 ) )
+	{
+	case 0: EMIT_SOUND( ENT( pev ), CHAN_VOICE, "hgrunt/gr_pain1.wav", 1, ATTN_NORM ); break;
+	case 1: EMIT_SOUND( ENT( pev ), CHAN_VOICE, "hgrunt/gr_pain2.wav", 1, ATTN_NORM ); break;
+	case 2: EMIT_SOUND( ENT( pev ), CHAN_VOICE, "hgrunt/gr_pain3.wav", 1, ATTN_NORM ); break;
+	case 3: EMIT_SOUND( ENT( pev ), CHAN_VOICE, "hgrunt/gr_pain4.wav", 1, ATTN_NORM ); break;
+	case 4: EMIT_SOUND( ENT( pev ), CHAN_VOICE, "hgrunt/gr_pain5.wav", 1, ATTN_NORM ); break;
+	case 5: EMIT_SOUND( ENT( pev ), CHAN_VOICE, "hgrunt/gr_pain6.wav", 1, ATTN_NORM ); break;
+	case 6: EMIT_SOUND( ENT( pev ), CHAN_VOICE, "hgrunt/gr_pain7.wav", 1, ATTN_NORM ); break;
+	case 7: EMIT_SOUND( ENT( pev ), CHAN_VOICE, "hgrunt/gr_pain8.wav", 1, ATTN_NORM ); break;
+	case 8: EMIT_SOUND( ENT( pev ), CHAN_VOICE, "hgrunt/gr_pain9.wav", 1, ATTN_NORM ); break;
+	case 9: EMIT_SOUND( ENT( pev ), CHAN_VOICE, "hgrunt/gr_pain10.wav", 1, ATTN_NORM ); break;
+	}
+		
+	m_flNextPainTime = gpGlobals->time + 1;
 	}
 }
 
 //=========================================================
 // DeathSound 
 //=========================================================
-void CHGrunt::DeathSound( void )
+	void CHGrunt::DeathSound( void )
 {
-	switch( RANDOM_LONG( 0, 2 ) )
+	switch( RANDOM_LONG( 0, 19 ) )
 	{
-	case 0:
-		EMIT_SOUND( ENT( pev ), CHAN_VOICE, "hgrunt/gr_die1.wav", 1, ATTN_IDLE );	
-		break;
-	case 1:
-		EMIT_SOUND( ENT( pev ), CHAN_VOICE, "hgrunt/gr_die2.wav", 1, ATTN_IDLE );	
-		break;
-	case 2:
-		EMIT_SOUND( ENT( pev ), CHAN_VOICE, "hgrunt/gr_die3.wav", 1, ATTN_IDLE );	
-		break;
+	case 0: EMIT_SOUND( ENT( pev ), CHAN_VOICE, "hgrunt/gr_die1.wav", 1, ATTN_IDLE ); break;
+	case 1: EMIT_SOUND( ENT( pev ), CHAN_VOICE, "hgrunt/gr_die2.wav", 1, ATTN_IDLE ); break;
+	case 2: EMIT_SOUND( ENT( pev ), CHAN_VOICE, "hgrunt/gr_die3.wav", 1, ATTN_IDLE ); break;
+	case 3: EMIT_SOUND( ENT( pev ), CHAN_VOICE, "hgrunt/gr_die4.wav", 1, ATTN_IDLE ); break;
+	case 4: EMIT_SOUND( ENT( pev ), CHAN_VOICE, "hgrunt/gr_die5.wav", 1, ATTN_IDLE ); break;
+	case 5: EMIT_SOUND( ENT( pev ), CHAN_VOICE, "hgrunt/gr_die6.wav", 1, ATTN_IDLE ); break;
+	case 6: EMIT_SOUND( ENT( pev ), CHAN_VOICE, "hgrunt/gr_die7.wav", 1, ATTN_IDLE ); break;
+	case 7: EMIT_SOUND( ENT( pev ), CHAN_VOICE, "hgrunt/gr_die8.wav", 1, ATTN_IDLE ); break;
+	case 8: EMIT_SOUND( ENT( pev ), CHAN_VOICE, "hgrunt/gr_die9.wav", 1, ATTN_IDLE ); break;
+	case 9: EMIT_SOUND( ENT( pev ), CHAN_VOICE, "hgrunt/gr_die10.wav", 1, ATTN_IDLE ); break;
+	case 10: EMIT_SOUND( ENT( pev ), CHAN_VOICE, "hgrunt/gr_die11.wav", 1, ATTN_IDLE ); break;
+	case 11: EMIT_SOUND( ENT( pev ), CHAN_VOICE, "hgrunt/gr_die12.wav", 1, ATTN_IDLE ); break;
+	case 12: EMIT_SOUND( ENT( pev ), CHAN_VOICE, "hgrunt/gr_die13.wav", 1, ATTN_IDLE ); break;
+	case 13: EMIT_SOUND( ENT( pev ), CHAN_VOICE, "hgrunt/gr_die14.wav", 1, ATTN_IDLE ); break;
+	case 14: EMIT_SOUND( ENT( pev ), CHAN_VOICE, "hgrunt/gr_die15.wav", 1, ATTN_IDLE ); break;
+	case 15: EMIT_SOUND( ENT( pev ), CHAN_VOICE, "hgrunt/gr_die16.wav", 1, ATTN_IDLE ); break;
+	case 16: EMIT_SOUND( ENT( pev ), CHAN_VOICE, "hgrunt/gr_die17.wav", 1, ATTN_IDLE ); break;
+	case 17: EMIT_SOUND( ENT( pev ), CHAN_VOICE, "hgrunt/gr_die18.wav", 1, ATTN_IDLE ); break;
+	case 18: EMIT_SOUND( ENT( pev ), CHAN_VOICE, "hgrunt/gr_die19.wav", 1, ATTN_IDLE ); break;
+	case 19: EMIT_SOUND( ENT( pev ), CHAN_VOICE, "hgrunt/gr_die20.wav", 1, ATTN_IDLE ); break;
 	}
 }
+
 
 //=========================================================
 // AI Schedules Specific to this monster
