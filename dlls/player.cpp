@@ -236,16 +236,15 @@ LINK_ENTITY_TO_CLASS( player, CBasePlayer )
 
 void CBasePlayer::Pain( void )
 {
-	float flRndSound;//sound randomizer
+	if ( RANDOM_LONG( 0, 100 ) > 40 ) // 60% de probabilidad de quedarse callado ("de vez en cuando")
+		return;
 
-	flRndSound = RANDOM_FLOAT( 0.0f, 1.0f ); 
-
-	if( flRndSound <= 0.33f )
-		EMIT_SOUND( ENT( pev ), CHAN_VOICE, "player/pl_pain5.wav", 1, ATTN_NORM );
-	else if( flRndSound <= 0.66f )	
-		EMIT_SOUND( ENT( pev ), CHAN_VOICE, "player/pl_pain6.wav", 1, ATTN_NORM );
-	else
-		EMIT_SOUND( ENT( pev ), CHAN_VOICE, "player/pl_pain7.wav", 1, ATTN_NORM );
+	switch ( RANDOM_LONG( 0, 2 ) ) // Cambia el 2 si pones más audios (ej. 4 para 5 audios)
+	{
+		case 0: EMIT_SOUND( ENT( pev ), CHAN_VOICE, "gordon/pain1.wav", 1, ATTN_NORM ); break;
+		case 1: EMIT_SOUND( ENT( pev ), CHAN_VOICE, "gordon/pain2.wav", 1, ATTN_NORM ); break;
+		case 2: EMIT_SOUND( ENT( pev ), CHAN_VOICE, "gordon/pain3.wav", 1, ATTN_NORM ); break;
+	}
 }
 
 Vector VecVelocityForDamage( float flDamage )
@@ -338,16 +337,28 @@ void CBasePlayer::DeathSound( void )
 	*/
 
 	// temporarily using pain sounds for death sounds
-	switch( RANDOM_LONG( 1, 5 ) )
+		switch( RANDOM_LONG( 1, 7 ) )
 	{
-	case 1: 
+	case 1:
 		EMIT_SOUND( ENT( pev ), CHAN_VOICE, "player/pl_pain5.wav", 1, ATTN_NORM );
 		break;
-	case 2: 
+	case 2:
 		EMIT_SOUND( ENT( pev ), CHAN_VOICE, "player/pl_pain6.wav", 1, ATTN_NORM );
 		break;
-	case 3: 
+	case 3:
 		EMIT_SOUND( ENT( pev ), CHAN_VOICE, "player/pl_pain7.wav", 1, ATTN_NORM );
+		break;
+	case 4:
+		EMIT_SOUND( ENT( pev ), CHAN_VOICE, "player/pl_die1.wav", 1, ATTN_NORM );
+		break;
+	case 5:
+		EMIT_SOUND( ENT( pev ), CHAN_VOICE, "player/pl_die2.wav", 1, ATTN_NORM );
+		break;
+	case 6:
+		EMIT_SOUND( ENT( pev ), CHAN_VOICE, "gordon/death1.wav", 1, ATTN_NORM );
+		break;
+	case 7:
+		EMIT_SOUND( ENT( pev ), CHAN_VOICE, "gordon/death2.wav", 1, ATTN_NORM );
 		break;
 	}
 
@@ -435,6 +446,7 @@ int CBasePlayer::TakeDamage( entvars_t *pevInflictor, entvars_t *pevAttacker, fl
 	float flRatio;
 	float flBonus;
 	float flHealthPrev = pev->health;
+	float flArmorPrev = pev->armorvalue;
 
 	flBonus = ARMOR_BONUS;
 	flRatio = ARMOR_RATIO;
@@ -477,6 +489,7 @@ int CBasePlayer::TakeDamage( entvars_t *pevInflictor, entvars_t *pevAttacker, fl
 			flArmor *= ( 1 / flBonus );
 			flNew = flDamage - flArmor;
 			pev->armorvalue = 0;
+			EMIT_SOUND( ENT(pev), CHAN_STATIC, "gordon/armor_empty.wav", 1, ATTN_NORM );
 		}
 		else
 			pev->armorvalue -= flArmor;
