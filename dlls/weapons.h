@@ -102,7 +102,7 @@ public:
 #define TRIPMINE_WEIGHT		-10
 
 // weapon clip/carry ammo capacities
-#define URANIUM_MAX_CARRY		264
+#define URANIUM_MAX_CARRY		999
 #define	_9MM_MAX_CARRY			500
 #define _357_MAX_CARRY			24
 #define BUCKSHOT_MAX_CARRY		325
