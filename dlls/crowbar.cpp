@@ -67,6 +67,9 @@ void CCrowbar::Precache( void )
 	PRECACHE_SOUND( "weapons/cbar_hitbod2.wav" );
 	PRECACHE_SOUND( "weapons/cbar_hitbod3.wav" );
 	PRECACHE_SOUND( "weapons/cbar_miss1.wav" );
+	PRECACHE_SOUND( "weapons/Palanca/subulawa.wav" );
+	PRECACHE_SOUND( "weapons/Palanca/subulawa2.wav" );
+	PRECACHE_SOUND( "weapons/Palanca/cbarkill.wav" );
 
 	m_usCrowbar = PRECACHE_EVENT( 1, "events/crowbar.sc" );
 }
@@ -100,6 +103,7 @@ int CCrowbar::AddToPlayer( CBasePlayer *pPlayer )
 
 BOOL CCrowbar::Deploy()
 {
+	m_flChargeStart = 0;
 	return DefaultDeploy( "models/v_crowbar.mdl", "models/p_crowbar.mdl", CROWBAR_DRAW, "crowbar" );
 }
 
@@ -349,32 +353,97 @@ int CCrowbar::Swing( int fFirst )
 	return fDidHit;
 }
 
-#if CROWBAR_IDLE_ANIM
+void CCrowbar::SecondaryAttack( void )
+{
+#if !CLIENT_DLL
+	// 1. Mientras mantienes presionado: reproduce subulawa.wav
+	if ( m_flChargeStart == 0 )
+	{
+		m_flChargeStart = gpGlobals->time;
+		EMIT_SOUND( ENT(m_pPlayer->pev), CHAN_VOICE, "weapons/Palanca/subulawa.wav", 1.0, ATTN_NORM );
+		SendWeaponAnim( CROWBAR_IDLE );
+	}
+
+	if ( gpGlobals->time - m_flChargeStart > 0.25f )
+	{
+		UTIL_ScreenShake( m_pPlayer->pev->origin, 2.5, 45.0, 0.2, 128 );
+	}
+#endif
+
+	m_flNextSecondaryAttack = gpGlobals->time + 0.1;
+	m_flTimeWeaponIdle = gpGlobals->time + 0.2;
+}
+
 void CCrowbar::WeaponIdle( void )
 {
-	if( m_flTimeWeaponIdle < UTIL_WeaponTimeBase() )
+#if !CLIENT_DLL
+	// 2. Cuando sueltas el boton para atacar
+	if ( m_flChargeStart > 0 )
 	{
-		int iAnim;
-		float flRand = UTIL_SharedRandomFloat( m_pPlayer->random_seed, 0, 1 );
-		if( flRand > 0.9f )
+		float flChargeTime = gpGlobals->time - m_flChargeStart;
+		m_flChargeStart = 0;
+
+		if ( flChargeTime >= 0.7f )
 		{
-			iAnim = CROWBAR_IDLE2;
-			m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 160.0f / 30.0f;
+			// Detiene la carga y reproduce subulawa2.wav al atacar
+			STOP_SOUND( ENT(m_pPlayer->pev), CHAN_VOICE, "weapons/Palanca/subulawa.wav" );
+			EMIT_SOUND( ENT(m_pPlayer->pev), CHAN_WEAPON, "weapons/Palanca/subulawa2.wav", 1.0, ATTN_NORM );
+
+			SendWeaponAnim( CROWBAR_ATTACK1 );
+			m_pPlayer->SetAnimation( PLAYER_ATTACK1 );
+
+			UTIL_ScreenShake( m_pPlayer->pev->origin, 14.0, 110.0, 0.8, 256 );
+			m_pPlayer->pev->punchangle.x = -14;
+
+			UTIL_MakeVectors( m_pPlayer->pev->v_angle );
+			Vector vecSrc = m_pPlayer->GetGunPosition();
+			Vector vecEnd = vecSrc + gpGlobals->v_forward * 90;
+
+			TraceResult tr;
+			UTIL_TraceLine( vecSrc, vecEnd, dont_ignore_monsters, ENT(m_pPlayer->pev), &tr );
+
+			if ( tr.flFraction < 1.0 )
+			{
+				CBaseEntity *pEntity = CBaseEntity::Instance( tr.pHit );
+				if ( pEntity )
+				{
+					BOOL bWasAlive = pEntity->IsAlive();
+
+					ClearMultiDamage();
+					pEntity->TraceAttack( m_pPlayer->pev, 850.0f, gpGlobals->v_forward, &tr, DMG_CLUB | DMG_ALWAYSGIB );
+					ApplyMultiDamage( m_pPlayer->pev, m_pPlayer->pev );
+
+					// 3. Si estaba vivo y este golpe lo mato, reproduce cbarkill.wav
+					if ( bWasAlive && !pEntity->IsAlive() )
+					{
+						EMIT_SOUND( ENT(m_pPlayer->pev), CHAN_ITEM, "weapons/Palanca/cbarkill.wav", 1.0, ATTN_NORM );
+					}
+
+					// Empuje brutal hacia adelante y arriba
+					if ( pEntity->IsAlive() || pEntity->pev->movetype == MOVETYPE_STEP || pEntity->pev->movetype == MOVETYPE_WALK )
+					{
+						pEntity->pev->velocity = pEntity->pev->velocity + gpGlobals->v_forward * 950 + Vector(0, 0, 380);
+					}
+				}
+				UTIL_ImpactTrace( &tr, DMG_CLUB );
+			}
+
+			m_flNextPrimaryAttack = gpGlobals->time + 1.0;
+			m_flNextSecondaryAttack = gpGlobals->time + 1.2;
 		}
 		else
 		{
-			if( flRand > 0.5f )
-			{
-				iAnim = CROWBAR_IDLE;
-				m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 70.0f / 25.0f;
-			}
-			else
-			{
-				iAnim = CROWBAR_IDLE3;
-				m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 160.0f / 30.0f;
-			}
+			STOP_SOUND( ENT(m_pPlayer->pev), CHAN_VOICE, "weapons/Palanca/subulawa.wav" );
 		}
-		SendWeaponAnim( iAnim );
+		return;
+	}
+#endif
+
+	// Reposo normal de la palanca
+	if ( m_flTimeWeaponIdle < UTIL_WeaponTimeBase() )
+	{
+		SendWeaponAnim( CROWBAR_IDLE );
+		m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 70.0f / 25.0f;
 	}
 }
-#endif
+
