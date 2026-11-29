@@ -55,7 +55,7 @@ float CGauss::GetFullChargeTime( void )
 		return 1.5f;
 	}
 
-	return 4.0f;
+	return 8.0f;
 }
 
 #if CLIENT_DLL
@@ -325,11 +325,11 @@ void CGauss::StartFire( void )
 
 	if( gpGlobals->time - m_pPlayer->m_flStartCharge > GetFullChargeTime() )
 	{
-		flDamage = 200.0f;
+		flDamage = 5000.0f;
 	}
 	else
 	{
-		flDamage = 200.0f * ( ( gpGlobals->time - m_pPlayer->m_flStartCharge ) / GetFullChargeTime() );
+		flDamage = 5000.0f * ( ( gpGlobals->time - m_pPlayer->m_flStartCharge ) / GetFullChargeTime() );
 	}
 
 	if( m_fPrimaryFire )
