@@ -313,7 +313,6 @@ void CHGrunt::GibMonster( void )
 		}
 
 		}
-	}
 
 	CBaseMonster::GibMonster();
 }
