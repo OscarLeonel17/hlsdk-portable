@@ -103,6 +103,10 @@ cvar_t	*cl_bob;
 cvar_t	*cl_bobup;
 cvar_t	*cl_waterdist;
 cvar_t	*cl_chasedist;
+cvar_t *cl_rollangles;
+cvar_t *cl_rollspeed;
+cvar_t *cl_tiltextra;
+cvar_t *cl_jumpweight;
 
 // These cvars are not registered (so users can't cheat), so set the ->value field directly
 // Register these cvars in V_Init() if needed for easy tweaking
@@ -333,32 +337,50 @@ void V_CalcGunAngle( struct ref_params_s *pparams )
 	viewent->angles[PITCH] -= v_idlescale * sin( pparams->time * v_ipitch_cycle.value ) * ( v_ipitch_level.value * 0.5f );
 	viewent->angles[YAW] -= v_idlescale * sin( pparams->time * v_iyaw_cycle.value ) * v_iyaw_level.value;
 
-	if( !( cl_viewbob && cl_viewbob->value ))
+		if( !( cl_viewbob && cl_viewbob->value ))
 	{
 		VectorCopy( viewent->angles, viewent->curstate.angles );
 		VectorCopy( viewent->angles, viewent->latched.prevangles );
-		V_CalcViewModelLag( pparams, viewent->origin, viewent->angles, pparams->viewangles );
-		float side = DotProduct( pparams->simvel, pparams->right );
-        viewent->angles[ROLL] -= side * 0.015f;
-		// Impulso del arma al saltar y aterrizar (estilo Battlefield 3 / HL2)
-static float flOldVelZ = 0.0f;
-static float flLandOffset = 0.0f;
-float flVelZ = pparams->simvel[2]; 
-
-// Detectar si acabas de tocar el suelo despues de caer
-if ( pparams->onground != -1 && flOldVelZ < -150.0f )
-{
-flLandOffset = flOldVelZ * 0.015f; // Hunde el arma segun la fuerza de caida
-if ( flLandOffset < -6.0f )
-flLandOffset = -6.0f; // Tope maximo para que no se salga de pantalla
-}
-flOldVelZ = flVelZ; 
-
-// Recuperacion suave tipo resorte
-flLandOffset += ( 0.0f - flLandOffset ) * pparams->frametime * 10.0f;
-viewent->origin[2] += flLandOffset;
-viewent->angles[PITCH] -= flLandOffset * 1.2f;
 	}
+
+	// 1. Retraso suave del arma al girar la camara (estilo Half-Life 2)
+	V_CalcViewModelLag( pparams, viewent->origin, viewent->angles, pparams->viewangles );
+
+	// 2. Inclinacion marcada al hacer strafe en arma y camara (estilo moderno)
+	float side = DotProduct( pparams->simvel, pparams->right );
+	viewent->angles[ROLL] -= side * 0.045f;
+	pparams->viewangles[ROLL] += side * 0.012f;
+
+	// 3. Peso en el aire y golpe seco al aterrizar (estilo Battlefield 3)
+	static float flOldVelZ = 0.0f;
+	static float flLandOffset = 0.0f;
+	static float flAirOffset = 0.0f;
+	float flVelZ = pparams->simvel[2];
+
+	// Detectar golpe al tocar el suelo despues de caer
+	if ( pparams->onground != -1 && flOldVelZ < -100.0f )
+	{
+		flLandOffset = flOldVelZ * 0.022f;
+		if ( flLandOffset < -7.5f )
+			flLandOffset = -7.5f;
+	}
+	flOldVelZ = flVelZ;
+
+	// Inercia mientras subes o caes en el aire
+	float flTargetAir = ( flVelZ / 320.0f ) * 1.5f;
+	if ( flTargetAir > 1.8f ) flTargetAir = 1.8f;
+	if ( flTargetAir < -2.2f ) flTargetAir = -2.2f;
+	flAirOffset += ( flTargetAir - flAirOffset ) * pparams->frametime * 8.0f;
+
+	// Recuperacion elastica tipo resorte
+	flLandOffset += ( 0.0f - flLandOffset ) * pparams->frametime * 10.0f;
+
+	// Aplicar movimiento al arma y cabeceo a la camara al caer
+	viewent->origin[2] += flLandOffset + flAirOffset;
+	viewent->angles[PITCH] -= ( flLandOffset * 1.5f ) + ( flAirOffset * 2.2f );
+	viewent->angles[ROLL] -= flLandOffset * 0.6f;
+	pparams->viewangles[PITCH] -= flLandOffset * 0.45f;
+
 }
 
 /*
