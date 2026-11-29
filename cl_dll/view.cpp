@@ -275,6 +275,44 @@ mlook and mouse, or klook and keyboard, pitch drifting is constantly stopped.
 */ 
 
 /*
+V_CalcViewModelLag
+Retraso suave del arma al girar la cámara (estilo HL2)
+*/
+void V_CalcViewModelLag( struct ref_params_s *pparams, vec3_t &origin, vec3_t &angles, const vec3_t &original_angles )
+{
+static vec3_t m_vecLastFacing;
+vec3_t forward, right, up;
+AngleVectors( original_angles, forward, right, up ); 
+
+if ( pparams->frametime != 0.0f )
+{
+vec3_t vDifference;
+VectorSubtract( forward, m_vecLastFacing, vDifference ); 
+
+float flSpeed = 5.0f;
+float flDiff = Length( vDifference );
+if ( flDiff > 1.5f )
+{
+float flScale = flDiff / 1.5f;
+flSpeed *= flScale;
+} 
+
+VectorMA( m_vecLastFacing, flSpeed * pparams->frametime, vDifference, m_vecLastFacing );
+VectorNormalize( m_vecLastFacing );
+VectorMA( origin, -2.5f, vDifference, origin );
+} 
+
+float pitch = original_angles[PITCH];
+if ( pitch > 180.0f )
+pitch -= 360.0f;
+else if ( pitch < -180.0f )
+pitch += 360.0f; 
+
+VectorMA( origin, -pitch * 0.035f, forward, origin );
+VectorMA( origin, -pitch * 0.03f, right, origin );
+VectorMA( origin, -pitch * 0.02f, up, origin );
+}
+/*
 ==================
 V_CalcGunAngle
 ==================
@@ -299,6 +337,27 @@ void V_CalcGunAngle( struct ref_params_s *pparams )
 	{
 		VectorCopy( viewent->angles, viewent->curstate.angles );
 		VectorCopy( viewent->angles, viewent->latched.prevangles );
+		V_CalcViewModelLag( pparams, viewent->origin, viewent->angles, pparams->viewangles );
+		float side = DotProduct( pparams->simvel, pparams->right );
+        viewent->angles[ROLL] -= side * 0.015f;
+		// Impulso del arma al saltar y aterrizar (estilo Battlefield 3 / HL2)
+static float flOldVelZ = 0.0f;
+static float flLandOffset = 0.0f;
+float flVelZ = pparams->simvel[2]; 
+
+// Detectar si acabas de tocar el suelo despues de caer
+if ( pparams->onground != -1 && flOldVelZ < -150.0f )
+{
+flLandOffset = flOldVelZ * 0.015f; // Hunde el arma segun la fuerza de caida
+if ( flLandOffset < -6.0f )
+flLandOffset = -6.0f; // Tope maximo para que no se salga de pantalla
+}
+flOldVelZ = flVelZ; 
+
+// Recuperacion suave tipo resorte
+flLandOffset += ( 0.0f - flLandOffset ) * pparams->frametime * 10.0f;
+viewent->origin[2] += flLandOffset;
+viewent->angles[PITCH] -= flLandOffset * 1.2f;
 	}
 }
 
