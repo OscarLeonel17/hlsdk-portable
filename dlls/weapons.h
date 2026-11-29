@@ -499,12 +499,13 @@ public:
 	int AddToPlayer( CBasePlayer *pPlayer );
 
 	void PrimaryAttack( void );
+	void SecondaryAttack( void );
+	float m_flChargeStart;
 	int Swing( int fFirst );
 	BOOL Deploy( void );
 	void Holster( int skiplocal = 0 );
-#if CROWBAR_IDLE_ANIM
-	void WeaponIdle();
-#endif
+	void WeaponIdle( void );
+
 	int m_iSwing;
 	TraceResult m_trHit;
 
