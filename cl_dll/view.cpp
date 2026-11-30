@@ -355,7 +355,7 @@ void V_CalcGunAngle( struct ref_params_s *pparams )
 	static float flOldVelZ = 0.0f;
 	static float flLandOffset = 0.0f;
 	static float flAirOffset = 0.0f;
-	float flVelZ = pparams->simvel;
+	float flVelZ = pparams->simvel[2];
 
 	// Detectar golpe al tocar el suelo despues de caer (tu efecto favorito intacto)
 	if ( pparams->onground != -1 && flOldVelZ < -100.0f )
@@ -719,11 +719,11 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 
 	// Desplazamiento vertical de brazos al saltar y caer
 	static float flBodyAirZ = 0.0f;
-	float flTargetZ = ( pparams->simvel / 320.0f ) * -1.4f;
+	float flTargetZ = ( pparams->simvel[2] / 320.0f ) * -1.4f;
 	if ( flTargetZ > 1.6f ) flTargetZ = 1.6f;
 	if ( flTargetZ < -1.6f ) flTargetZ = -1.6f;
 	flBodyAirZ += ( flTargetZ - flBodyAirZ ) * pparams->frametime * 8.0f;
-	view->origin += flBodyAirZ;
+	view->origin[2] += flBodyAirZ;
 
 	// Add in the punchangle, if any
 	VectorAdd( pparams->viewangles, pparams->punchangle, pparams->viewangles );
