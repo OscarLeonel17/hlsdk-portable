@@ -389,7 +389,7 @@ void CCrowbar::WeaponIdle( void )
 			STOP_SOUND( ENT(m_pPlayer->pev), CHAN_VOICE, "weapons/Palanca/subulawa.wav" );
 			EMIT_SOUND( ENT(m_pPlayer->pev), CHAN_WEAPON, "weapons/Palanca/subulawa2.wav", 1.0, ATTN_NORM );
 
-			SendWeaponAnim( CROWBAR_ATTACK1 );
+			SendWeaponAnim( CROWBAR_ATTACK1HIT );
 			m_pPlayer->SetAnimation( PLAYER_ATTACK1 );
 
 			UTIL_ScreenShake( m_pPlayer->pev->origin, 14.0, 110.0, 0.8, 256 );
@@ -425,7 +425,7 @@ void CCrowbar::WeaponIdle( void )
 						pEntity->pev->velocity = pEntity->pev->velocity + gpGlobals->v_forward * 950 + Vector(0, 0, 380);
 					}
 				}
-				UTIL_ImpactTrace( &tr, DMG_CLUB );
+				DecalGunshot( &tr, BULLET_PLAYER_CROWBAR );
 			}
 
 			m_flNextPrimaryAttack = gpGlobals->time + 1.0;
