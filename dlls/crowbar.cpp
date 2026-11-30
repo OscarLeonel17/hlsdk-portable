@@ -364,14 +364,12 @@ void CCrowbar::SecondaryAttack( void )
 		SendWeaponAnim( CROWBAR_IDLE );
 	}
 
-	if ( gpGlobals->time - m_flChargeStart > 0.25f )
-	{
-		UTIL_ScreenShake( m_pPlayer->pev->origin, 2.5, 45.0, 0.2, 128 );
-	}
+
 #endif
 
 	m_flNextSecondaryAttack = UTIL_WeaponTimeBase() + 0.1f;
-    m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 0.2f;
+    m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 0.05f;
+
 }
 
 void CCrowbar::WeaponIdle( void )
@@ -430,6 +428,7 @@ void CCrowbar::WeaponIdle( void )
 
 			m_flNextPrimaryAttack = UTIL_WeaponTimeBase() + 1.0f;
             m_flNextSecondaryAttack = UTIL_WeaponTimeBase() + 1.2f;
+			m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 1.2f;
 		}
 		else
 		{
