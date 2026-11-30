@@ -369,11 +369,11 @@ void V_CalcGunAngle( struct ref_params_s *pparams )
 	// Inercia al saltar (subir) y caer en el aire
 	float flTargetAir = 0.0f;
 	if ( flVelZ > 10.0f )
-		flTargetAir = ( flVelZ / 280.0f ) * 2.8f; // Al saltar, el cañon baja
+		flTargetAir = ( flVelZ / 280.0f ) * 4.8f; // Al saltar, el cañon baja
 	else if ( flVelZ < -10.0f )
 		flTargetAir = ( flVelZ / 320.0f ) * 2.2f; // Al caer, el arma sube
 
-	if ( flTargetAir > 3.2f ) flTargetAir = 3.2f;
+	if ( flTargetAir > 3.2f ) flTargetAir = 5.0f;
 	if ( flTargetAir < -2.4f ) flTargetAir = -2.4f;
 	flAirOffset += ( flTargetAir - flAirOffset ) * pparams->frametime * 8.0f;
 
@@ -717,13 +717,22 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 	flBodyStrafePos += ( flSideVel - flBodyStrafePos ) * pparams->frametime * 8.0f;
 	VectorMA( view->origin, -flBodyStrafePos * 0.006f, pparams->right, view->origin );
 
-	// Desplazamiento vertical de brazos al saltar y caer
+		// Desplazamiento vertical de brazos al saltar y caer (equilibrado)
 	static float flBodyAirZ = 0.0f;
-	float flTargetZ = ( pparams->simvel[2] / 320.0f ) * -1.4f;
-	if ( flTargetZ > 1.6f ) flTargetZ = 1.6f;
-	if ( flTargetZ < -1.6f ) flTargetZ = -1.6f;
+	float flTargetZ = ( pparams->simvel[ 2 ] / 320.0f ) * -2.4f;
+	if ( flTargetZ > 2.6f ) flTargetZ = 2.6f;
+	if ( flTargetZ < -2.6f ) flTargetZ = -2.6f;
 	flBodyAirZ += ( flTargetZ - flBodyAirZ ) * pparams->frametime * 8.0f;
-	view->origin[2] += flBodyAirZ;
+	view->origin[ 2 ] += flBodyAirZ;
+
+	// Vaiven de manos de lado a lado al caminar (pasos con peso)
+	float flWalkSpeed = pparams->simvel.Length2D();
+	if ( pparams->onground != -1 && flWalkSpeed > 20.0f )
+	{
+		float flStepCycle = sin( pparams->time * 9.5f ) * ( flWalkSpeed / 320.0f );
+		VectorMA( view->origin, flStepCycle * 1.1f, pparams->right, view->origin );
+		view->angles[ ROLL ] += flStepCycle * 2.2f;
+	}
 
 	// Add in the punchangle, if any
 	VectorAdd( pparams->viewangles, pparams->punchangle, pparams->viewangles );
