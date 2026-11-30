@@ -343,21 +343,21 @@ void V_CalcGunAngle( struct ref_params_s *pparams )
 		VectorCopy( viewent->angles, viewent->latched.prevangles );
 	}
 
-	// 1. Retraso suave del arma al girar la camara (estilo Half-Life 2)
-	V_CalcViewModelLag( pparams, viewent->origin, viewent->angles, pparams->viewangles );
-
-	// 2. Inclinacion marcada al hacer strafe en arma y camara (estilo moderno)
+		// 1. Strafe con peso de cuerpo (estilo Battlefield 3: camara estable, brazos se mueven)
+	static float flStrafeSmooth = 0.0f;
 	float side = DotProduct( pparams->simvel, pparams->right );
-	viewent->angles[ROLL] -= side * 0.045f;
-	pparams->viewangles[ROLL] += side * 0.012f;
+	flStrafeSmooth += ( side - flStrafeSmooth ) * pparams->frametime * 8.0f;
 
-	// 3. Peso en el aire y golpe seco al aterrizar (estilo Battlefield 3)
+	viewent->angles[ROLL] -= flStrafeSmooth * 0.025f;
+	viewent->angles[YAW]  += flStrafeSmooth * 0.015f;
+
+	// 2. Peso en el aire, salto y golpe seco al aterrizar (estilo Battlefield 3)
 	static float flOldVelZ = 0.0f;
 	static float flLandOffset = 0.0f;
 	static float flAirOffset = 0.0f;
-	float flVelZ = pparams->simvel[2];
+	float flVelZ = pparams->simvel;
 
-	// Detectar golpe al tocar el suelo despues de caer
+	// Detectar golpe al tocar el suelo despues de caer (tu efecto favorito intacto)
 	if ( pparams->onground != -1 && flOldVelZ < -100.0f )
 	{
 		flLandOffset = flOldVelZ * 0.022f;
@@ -366,21 +366,24 @@ void V_CalcGunAngle( struct ref_params_s *pparams )
 	}
 	flOldVelZ = flVelZ;
 
-	// Inercia mientras subes o caes en el aire
-	float flTargetAir = ( flVelZ / 320.0f ) * 1.5f;
-	if ( flTargetAir > 1.8f ) flTargetAir = 1.8f;
-	if ( flTargetAir < -2.2f ) flTargetAir = -2.2f;
+	// Inercia al saltar (subir) y caer en el aire
+	float flTargetAir = 0.0f;
+	if ( flVelZ > 10.0f )
+		flTargetAir = ( flVelZ / 280.0f ) * 2.8f; // Al saltar, el cañon baja
+	else if ( flVelZ < -10.0f )
+		flTargetAir = ( flVelZ / 320.0f ) * 2.2f; // Al caer, el arma sube
+
+	if ( flTargetAir > 3.2f ) flTargetAir = 3.2f;
+	if ( flTargetAir < -2.4f ) flTargetAir = -2.4f;
 	flAirOffset += ( flTargetAir - flAirOffset ) * pparams->frametime * 8.0f;
 
 	// Recuperacion elastica tipo resorte
 	flLandOffset += ( 0.0f - flLandOffset ) * pparams->frametime * 10.0f;
 
-	// Aplicar movimiento al arma y cabeceo a la camara al caer
-	viewent->origin[2] += flLandOffset + flAirOffset;
+	// Aplicar inclinacion al arma y cabeceo a la camara al caer
 	viewent->angles[PITCH] -= ( flLandOffset * 1.5f ) + ( flAirOffset * 2.2f );
-	viewent->angles[ROLL] -= flLandOffset * 0.6f;
+	viewent->angles[ROLL]  -= flLandOffset * 0.6f;
 	pparams->viewangles[PITCH] -= flLandOffset * 0.45f;
-
 }
 
 /*
@@ -705,6 +708,22 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 	{
 		view->origin[2] += 0.5f;
 	}
+	// Aplicar retraso fisico de arma estilo Half-Life 2 (ahora si en view->origin final)
+	V_CalcViewModelLag( pparams, view->origin, view->angles, pparams->viewangles );
+
+	// Desplazamiento fisico lateral de brazos al hacer strafe (estilo Battlefield 3)
+	static float flBodyStrafePos = 0.0f;
+	float flSideVel = DotProduct( pparams->simvel, pparams->right );
+	flBodyStrafePos += ( flSideVel - flBodyStrafePos ) * pparams->frametime * 8.0f;
+	VectorMA( view->origin, -flBodyStrafePos * 0.006f, pparams->right, view->origin );
+
+	// Desplazamiento vertical de brazos al saltar y caer
+	static float flBodyAirZ = 0.0f;
+	float flTargetZ = ( pparams->simvel / 320.0f ) * -1.4f;
+	if ( flTargetZ > 1.6f ) flTargetZ = 1.6f;
+	if ( flTargetZ < -1.6f ) flTargetZ = -1.6f;
+	flBodyAirZ += ( flTargetZ - flBodyAirZ ) * pparams->frametime * 8.0f;
+	view->origin += flBodyAirZ;
 
 	// Add in the punchangle, if any
 	VectorAdd( pparams->viewangles, pparams->punchangle, pparams->viewangles );
