@@ -370,8 +370,8 @@ void CCrowbar::SecondaryAttack( void )
 	}
 #endif
 
-	m_flNextSecondaryAttack = gpGlobals->time + 0.1;
-	m_flTimeWeaponIdle = gpGlobals->time + 0.2;
+	m_flNextSecondaryAttack = UTIL_WeaponTimeBase() + 0.1f;
+    m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 0.2f;
 }
 
 void CCrowbar::WeaponIdle( void )
@@ -428,8 +428,8 @@ void CCrowbar::WeaponIdle( void )
 				DecalGunshot( &tr, BULLET_PLAYER_CROWBAR );
 			}
 
-			m_flNextPrimaryAttack = gpGlobals->time + 1.0;
-			m_flNextSecondaryAttack = gpGlobals->time + 1.2;
+			m_flNextPrimaryAttack = UTIL_WeaponTimeBase() + 1.0f;
+            m_flNextSecondaryAttack = UTIL_WeaponTimeBase() + 1.2f;
 		}
 		else
 		{
