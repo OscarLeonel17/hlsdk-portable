@@ -1,11 +1,8 @@
 //========= Copyright (c) 1996-2002, Valve LLC, All rights reserved. ============
 //
-// Purpose: 
+// Purpose: View/refresh setup functions (Custom BF3 / HL2 Feel + Cvars)
 //
-// $NoKeywords: $
 //=============================================================================
-
-// view/refresh setup functions
 
 #include "hud.h"
 #include "cl_util.h"
@@ -16,7 +13,7 @@
 #include "entity_state.h"
 #include "cl_entity.h"
 #include "ref_params.h"
-#include "in_defs.h" // PITCH YAW ROLL
+#include "in_defs.h"
 #include "pm_movevars.h"
 #include "pm_shared.h"
 #include "pm_defs.h"
@@ -27,7 +24,6 @@
 #include "hltv.h"
 #include "view.h"
 
-// Spectator Mode
 extern "C" 
 {
 	float vecNewViewAngles[3];
@@ -50,7 +46,7 @@ extern "C"
 	void InterpolateAngles( float * start, float * end, float * output, float frac );
 	void NormalizeAngles( float * angles );
 	float Distance( const float * v1, const float * v2 );
-	float AngleBetweenVectors(  const float * v1,  const float * v2 );
+	float AngleBetweenVectors( const float * v1, const float * v2 );
 
 	float vJumpOrigin[3];
 	float vJumpAngles[3];
@@ -63,13 +59,6 @@ void VectorAngles( const float *forward, float *angles );
 #include "com_model.h"
 
 extern engine_studio_api_t IEngineStudio;
-
-/*
-The view is allowed to move slightly from it's true position for bobbing,
-but if it exceeds 8 pixels linear distance (spherical, not box), the list of
-entities sent from the server may not include everything in the pvs, especially
-when crossing a water boudnary.
-*/
 
 extern cvar_t	*cl_forwardspeed;
 extern cvar_t	*chase_active;
@@ -108,8 +97,13 @@ cvar_t *cl_rollspeed;
 cvar_t *cl_tiltextra;
 cvar_t *cl_jumpweight;
 
-// These cvars are not registered (so users can't cheat), so set the ->value field directly
-// Register these cvars in V_Init() if needed for easy tweaking
+// === NUEVOS COMANDOS (CVARS) PARA AJUSTAR EN CONSOLA ===
+cvar_t *cl_weapon_lag;      // Retraso del arma al girar camara (def: 1.0)
+cvar_t *cl_weapon_strafe;   // Inclinacion del arma al moverse de lado (def: 1.0)
+cvar_t *cl_weapon_jump;     // Peso del arma y camara al saltar/caer (def: 1.0)
+cvar_t *cl_weapon_walkbob;  // Vaiven en arco al caminar/correr estilo BF3/GMod (def: 1.0)
+cvar_t *cl_cam_tilt;        // Movimiento sutil de camara del jugador al caminar/strafe (def: 1.0)
+
 cvar_t	v_iyaw_cycle		= {"v_iyaw_cycle", "2", 0, 2};
 cvar_t	v_iroll_cycle		= {"v_iroll_cycle", "0.5", 0, 0.5};
 cvar_t	v_ipitch_cycle		= {"v_ipitch_cycle", "1", 0, 1};
@@ -117,67 +111,8 @@ cvar_t	v_iyaw_level		= {"v_iyaw_level", "0.3", 0, 0.3};
 cvar_t	v_iroll_level		= {"v_iroll_level", "0.1", 0, 0.1};
 cvar_t	v_ipitch_level		= {"v_ipitch_level", "0.3", 0, 0.3};
 
-float	v_idlescale;  // used by TFC for concussion grenade effect
+float	v_idlescale;
 
-//=============================================================================
-/*
-void V_NormalizeAngles( float *angles )
-{
-	int i;
-
-	// Normalize angles
-	for( i = 0; i < 3; i++ )
-	{
-		if( angles[i] > 180.0f )
-		{
-			angles[i] -= 360.0f;
-		}
-		else if( angles[i] < -180.0f )
-		{
-			angles[i] += 360.0f;
-		}
-	}
-}
-
-===================
-V_InterpolateAngles
-
-Interpolate Euler angles.
-FIXME:  Use Quaternions to avoid discontinuities
-Frac is 0.0 to 1.0 ( i.e., should probably be clamped, but doesn't have to be )
-===================
-
-void V_InterpolateAngles( float *start, float *end, float *output, float frac )
-{
-	int i;
-	float ang1, ang2;
-	float d;
-
-	V_NormalizeAngles( start );
-	V_NormalizeAngles( end );
-
-	for( i = 0 ; i < 3 ; i++ )
-	{
-		ang1 = start[i];
-		ang2 = end[i];
-
-		d = ang2 - ang1;
-		if( d > 180.0f )
-		{
-			d -= 360.0f;
-		}
-		else if( d < -180.0f )
-		{
-			d += 360.0f;
-		}
-
-		output[i] = ang1 + d * frac;
-	}
-
-	V_NormalizeAngles( output );
-} */
-
-// Quakeworld bob code, this fixes jitters in the mutliplayer since the clock (pparams->time) isn't quite linear
 float V_CalcBob( struct ref_params_s *pparams )
 {
 	static double bobtime;
@@ -189,7 +124,6 @@ float V_CalcBob( struct ref_params_s *pparams )
 	if( pparams->onground == -1 ||
 		 pparams->time == lasttime )
 	{
-		// just use old value
 		return bob;	
 	}
 
@@ -208,8 +142,6 @@ float V_CalcBob( struct ref_params_s *pparams )
 		cycle = M_PI_F + M_PI_F * ( cycle - cl_bobup->value )/( 1.0f - cl_bobup->value );
 	}
 
-	// bob is proportional to simulated velocity in the xy plane
-	// (don't count Z, or jumping messes it up)
 	VectorCopy( pparams->simvel, vel );
 	vel[2] = 0;
 
@@ -220,12 +152,6 @@ float V_CalcBob( struct ref_params_s *pparams )
 	return bob;
 }
 
-/*
-===============
-V_CalcRoll
-Used by view and sv_user
-===============
-*/
 float V_CalcRoll( vec3_t angles, vec3_t velocity, float rollangle, float rollspeed )
 {
 	float sign;
@@ -262,60 +188,48 @@ typedef struct pitchdrift_s
 static pitchdrift_t pd;
 
 /*
-===============
-V_DriftPitch
-
-Moves the client pitch angle towards idealpitch sent by the server.
-
-If the user is adjusting pitch manually, either with lookup/lookdown,
-mlook and mouse, or klook and keyboard, pitch drifting is constantly stopped.
-===============
-*/
-
-/* 
-============================================================================== 
-						VIEW RENDERING 
-============================================================================== 
-*/ 
-
-/*
 V_CalcViewModelLag
-Retraso suave del arma al girar la cámara (estilo HL2)
+Retraso suave del arma al girar la camara (estilo HL2) controlado por cl_weapon_lag
 */
 void V_CalcViewModelLag( struct ref_params_s *pparams, vec3_t &origin, vec3_t &angles, const vec3_t &original_angles )
 {
-static vec3_t m_vecLastFacing;
-vec3_t forward, right, up;
-AngleVectors( original_angles, forward, right, up ); 
+	float flLagScale = cl_weapon_lag ? cl_weapon_lag->value : 1.0f;
+	if ( flLagScale <= 0.0f )
+		return;
 
-if ( pparams->frametime != 0.0f )
-{
-vec3_t vDifference;
-VectorSubtract( forward, m_vecLastFacing, vDifference ); 
+	static vec3_t m_vecLastFacing;
+	vec3_t forward, right, up;
+	AngleVectors( original_angles, forward, right, up ); 
 
-float flSpeed = 5.0f;
-float flDiff = Length( vDifference );
-if ( flDiff > 1.5f )
-{
-float flScale = flDiff / 1.5f;
-flSpeed *= flScale;
-} 
+	if ( pparams->frametime != 0.0f )
+	{
+		vec3_t vDifference;
+		VectorSubtract( forward, m_vecLastFacing, vDifference ); 
 
-VectorMA( m_vecLastFacing, flSpeed * pparams->frametime, vDifference, m_vecLastFacing );
-VectorNormalize( m_vecLastFacing );
-VectorMA( origin, -2.5f, vDifference, origin );
-} 
+		float flSpeed = 5.0f;
+		float flDiff = Length( vDifference );
+		if ( flDiff > 1.5f )
+		{
+			float flScale = flDiff / 1.5f;
+			flSpeed *= flScale;
+		} 
 
-float pitch = original_angles[PITCH];
-if ( pitch > 180.0f )
-pitch -= 360.0f;
-else if ( pitch < -180.0f )
-pitch += 360.0f; 
+		VectorMA( m_vecLastFacing, flSpeed * pparams->frametime, vDifference, m_vecLastFacing );
+		VectorNormalize( m_vecLastFacing );
+		VectorMA( origin, -2.5f * flLagScale, vDifference, origin );
+	} 
 
-VectorMA( origin, -pitch * 0.035f, forward, origin );
-VectorMA( origin, -pitch * 0.03f, right, origin );
-VectorMA( origin, -pitch * 0.02f, up, origin );
+	float pitch = original_angles[PITCH];
+	if ( pitch > 180.0f )
+		pitch -= 360.0f;
+	else if ( pitch < -180.0f )
+		pitch += 360.0f; 
+
+	VectorMA( origin, -pitch * 0.035f * flLagScale, forward, origin );
+	VectorMA( origin, -pitch * 0.03f * flLagScale, right, origin );
+	VectorMA( origin, -pitch * 0.02f * flLagScale, up, origin );
 }
+
 /*
 ==================
 V_CalcGunAngle
@@ -333,31 +247,31 @@ void V_CalcGunAngle( struct ref_params_s *pparams )
 	viewent->angles[PITCH] = -pparams->viewangles[PITCH] + pparams->crosshairangle[PITCH] * 0.25f;
 	viewent->angles[ROLL] -= v_idlescale * sin( pparams->time * v_iroll_cycle.value ) * v_iroll_level.value;
 
-	// don't apply all of the v_ipitch to prevent normally unseen parts of viewmodel from coming into view.
 	viewent->angles[PITCH] -= v_idlescale * sin( pparams->time * v_ipitch_cycle.value ) * ( v_ipitch_level.value * 0.5f );
 	viewent->angles[YAW] -= v_idlescale * sin( pparams->time * v_iyaw_cycle.value ) * v_iyaw_level.value;
 
-		if( !( cl_viewbob && cl_viewbob->value ))
+	if( !( cl_viewbob && cl_viewbob->value ))
 	{
 		VectorCopy( viewent->angles, viewent->curstate.angles );
 		VectorCopy( viewent->angles, viewent->latched.prevangles );
 	}
 
-		// 1. Strafe con peso de cuerpo (estilo Battlefield 3: camara estable, brazos se mueven)
+	// 1. Strafe simetrico con peso de cuerpo (corregido para que izquierda y derecha sean iguales)
+	float flStrafeScale = cl_weapon_strafe ? cl_weapon_strafe->value : 1.0f;
 	static float flStrafeSmooth = 0.0f;
 	float side = DotProduct( pparams->simvel, pparams->right );
-	flStrafeSmooth += ( side - flStrafeSmooth ) * pparams->frametime * 8.0f;
+	flStrafeSmooth += ( side - flStrafeSmooth ) * Q_min( pparams->frametime * 8.0f, 1.0f );
 
-	viewent->angles[ROLL] -= flStrafeSmooth * 0.025f;
-	viewent->angles[YAW]  += flStrafeSmooth * 0.015f;
+	viewent->angles[ROLL] -= flStrafeSmooth * 0.022f * flStrafeScale;
+	viewent->angles[YAW]  += flStrafeSmooth * 0.014f * flStrafeScale;
 
-	// 2. Peso en el aire, salto y golpe seco al aterrizar (estilo Battlefield 3)
+	// 2. Tu efecto favorito intacto: Peso en el aire, salto y golpe seco al aterrizar (BF3)
+	float flJumpScale = cl_weapon_jump ? cl_weapon_jump->value : 1.0f;
 	static float flOldVelZ = 0.0f;
 	static float flLandOffset = 0.0f;
 	static float flAirOffset = 0.0f;
 	float flVelZ = pparams->simvel[2];
 
-	// Detectar golpe al tocar el suelo despues de caer (tu efecto favorito intacto)
 	if ( pparams->onground != -1 && flOldVelZ < -100.0f )
 	{
 		flLandOffset = flOldVelZ * 0.022f;
@@ -366,33 +280,23 @@ void V_CalcGunAngle( struct ref_params_s *pparams )
 	}
 	flOldVelZ = flVelZ;
 
-	// Inercia al saltar (subir) y caer en el aire
 	float flTargetAir = 0.0f;
 	if ( flVelZ > 10.0f )
-		flTargetAir = ( flVelZ / 280.0f ) * 4.8f; // Al saltar, el cañon baja
+		flTargetAir = ( flVelZ / 280.0f ) * 4.8f;
 	else if ( flVelZ < -10.0f )
-		flTargetAir = ( flVelZ / 320.0f ) * 2.2f; // Al caer, el arma sube
+		flTargetAir = ( flVelZ / 320.0f ) * 2.2f;
 
 	if ( flTargetAir > 3.2f ) flTargetAir = 5.0f;
 	if ( flTargetAir < -2.4f ) flTargetAir = -2.4f;
-	flAirOffset += ( flTargetAir - flAirOffset ) * pparams->frametime * 8.0f;
+	flAirOffset += ( flTargetAir - flAirOffset ) * Q_min( pparams->frametime * 8.0f, 1.0f );
 
-	// Recuperacion elastica tipo resorte
-	flLandOffset += ( 0.0f - flLandOffset ) * pparams->frametime * 10.0f;
+	flLandOffset += ( 0.0f - flLandOffset ) * Q_min( pparams->frametime * 10.0f, 1.0f );
 
-	// Aplicar inclinacion al arma y cabeceo a la camara al caer
-	viewent->angles[PITCH] -= ( flLandOffset * 1.5f ) + ( flAirOffset * 2.2f );
-	viewent->angles[ROLL]  -= flLandOffset * 0.6f;
-	pparams->viewangles[PITCH] -= flLandOffset * 0.45f;
+	viewent->angles[PITCH] -= ( ( flLandOffset * 1.5f ) + ( flAirOffset * 2.2f ) ) * flJumpScale;
+	viewent->angles[ROLL]  -= ( flLandOffset * 0.6f ) * flJumpScale;
+	pparams->viewangles[PITCH] -= ( flLandOffset * 0.45f ) * flJumpScale;
 }
 
-/*
-==============
-V_AddIdle
-
-Idle swaying
-==============
-*/
 void V_AddIdle( struct ref_params_s *pparams )
 {
 	pparams->viewangles[ROLL] += v_idlescale * sin( pparams->time * v_iroll_cycle.value ) * v_iroll_level.value;
@@ -400,13 +304,6 @@ void V_AddIdle( struct ref_params_s *pparams )
 	pparams->viewangles[YAW] += v_idlescale * sin( pparams->time * v_iyaw_cycle.value ) * v_iyaw_level.value;
 }
 
-/*
-==============
-V_CalcViewRoll
-
-Roll is induced by movement and damage
-==============
-*/
 void V_CalcViewRoll( struct ref_params_s *pparams )
 {
 	float side;
@@ -422,28 +319,16 @@ void V_CalcViewRoll( struct ref_params_s *pparams )
 
 	if( pparams->health <= 0 && ( pparams->viewheight[2] != 0 ) )
 	{
-		// only roll the view if the player is dead and the viewheight[2] is nonzero 
-		// this is so deadcam in multiplayer will work.
-		pparams->viewangles[ROLL] = 80;	// dead view angle
+		pparams->viewangles[ROLL] = 80;
 		return;
 	}
 }
 
-/*
-==================
-V_CalcIntermissionRefdef
-
-==================
-*/
 void V_CalcIntermissionRefdef( struct ref_params_s *pparams )
 {
-	cl_entity_t /**ent,*/ *view;
+	cl_entity_t *view;
 	float old;
 
-	// ent is the player model ( visible when out of body )
-	//ent = gEngfuncs.GetLocalPlayer();
-
-	// view is the weapon model (only visible from inside body )
 	view = gEngfuncs.GetViewModel();
 
 	VectorCopy( pparams->simorg, pparams->vieworg );
@@ -451,7 +336,6 @@ void V_CalcIntermissionRefdef( struct ref_params_s *pparams )
 
 	view->model = NULL;
 
-	// allways idle in intermission
 	old = v_idlescale;
 	v_idlescale = 1;
 
@@ -459,7 +343,6 @@ void V_CalcIntermissionRefdef( struct ref_params_s *pparams )
 
 	if( gEngfuncs.IsSpectateOnly() )
 	{
-		// in HLTV we must go to 'intermission' position by ourself
 		VectorCopy( gHUD.m_Spectator.m_cameraOrigin, pparams->vieworg );
 		VectorCopy( gHUD.m_Spectator.m_cameraAngles, pparams->viewangles );
 	}
@@ -488,8 +371,7 @@ typedef struct
 
 /*
 ==================
-V_CalcRefdef
-
+V_CalcNormalRefdef
 ==================
 */
 void V_CalcNormalRefdef( struct ref_params_s *pparams )
@@ -512,18 +394,13 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 	}
 	else
 	{
-		// ent is the player model ( visible when out of body )
 		ent = gEngfuncs.GetLocalPlayer();
 	}
 
-	// view is the weapon model (only visible from inside body)
 	view = gEngfuncs.GetViewModel();
 
-	// transform the view offset by the model's matrix to get the offset from
-	// model origin for the view
 	bob = V_CalcBob( pparams );
 
-	// refresh position
 	VectorCopy( pparams->simorg, pparams->vieworg );
 	pparams->vieworg[2] += bob ;
 	VectorAdd( pparams->vieworg, pparams->viewheight, pparams->vieworg );
@@ -540,16 +417,9 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 	gEngfuncs.V_CalcShake();
 	gEngfuncs.V_ApplyShake( pparams->vieworg, pparams->viewangles, 1.0f );
 
-	// never let view origin sit exactly on a node line, because a water plane can
-	// dissapear when viewed with the eye exactly on it.
-	// FIXME, we send origin at 1/128 now, change this?
-	// the server protocol only specifies to 1/16 pixel, so add 1/32 in each axis
 	pparams->vieworg[0] += 1.0f / 32.0f;
 	pparams->vieworg[1] += 1.0f / 32.0f;
 	pparams->vieworg[2] += 1.0f / 32.0f;
-
-	// Check for problems around water, move the viewer artificially if necessary 
-	// -- this prevents drawing errors in GL due to waves
 
 	waterOffset = 0;
 	if( pparams->waterlevel >= 2 )
@@ -566,18 +436,13 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 				pwater = gEngfuncs.GetEntityByIndex( waterEntity );
 				if( pwater && ( pwater->model != NULL ) )
 				{
-					waterDist += ( pwater->curstate.scale * 16.0f );	// Add in wave height
+					waterDist += ( pwater->curstate.scale * 16.0f );
 				}
 			}
-		}
-		else
-		{
-			// waterEntity = 0;	// Don't need this in software
 		}
 	
 		VectorCopy( pparams->vieworg, point );
 
-		// Eyes are above water, make sure we're above the waves
 		if( pparams->waterlevel == 2 )	
 		{
 			point[2] -= waterDist;
@@ -592,7 +457,6 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 		}
 		else
 		{
-			// eyes are under water.  Make sure we're far enough under
 			point[2] += waterDist;
 
 			for( i = 0; i < waterDist; i++ )
@@ -612,7 +476,6 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 
 	V_AddIdle( pparams );
 
-	// offsets
 	if( pparams->health <= 0 )
 	{
 		VectorCopy( dead_viewangles, angles );
@@ -624,7 +487,26 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 
 	AngleVectors( angles, pparams->forward, pparams->right, pparams->up );
 
-	// don't allow cheats in multiplayer
+	// === MEJORA SUTIL DE CAMARA DEL JUGADOR AL MOVERSE / STRAFE ===
+	float flCamTilt = cl_cam_tilt ? cl_cam_tilt->value : 1.0f;
+	if ( flCamTilt > 0.0f && pparams->health > 0 )
+	{
+		static float flCamSideTilt = 0.0f;
+		float flSideVelCam = DotProduct( pparams->simvel, pparams->right );
+		flCamSideTilt += ( flSideVelCam - flCamSideTilt ) * Q_min( pparams->frametime * 7.0f, 1.0f );
+		// Inclinacion leve de camara al moverse lateralmente (como en BF3)
+		pparams->viewangles[ROLL] += ( flCamSideTilt / 320.0f ) * 1.4f * flCamTilt;
+
+		// Cabeceo muy leve de camara siguiendo los pasos
+		float flCamSpeed = pparams->simvel.Length2D();
+		if ( pparams->onground != -1 && flCamSpeed > 30.0f )
+		{
+			float flStepRatio = Q_min( flCamSpeed / 320.0f, 1.0f );
+			pparams->viewangles[ROLL]  += sin( pparams->time * 8.5f ) * 0.45f * flStepRatio * flCamTilt;
+			pparams->viewangles[PITCH] += fabs( cos( pparams->time * 8.5f ) ) * 0.35f * flStepRatio * flCamTilt;
+		}
+	}
+
 	if( pparams->maxclients <= 1 )
 	{
 		for( i = 0; i < 3; i++ )
@@ -633,7 +515,6 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 		}
 	}
 
-	// Treating cam_ofs[2] as the distance
 	if( CL_IsThirdPerson() )
 	{
 		vec3_t ofs;
@@ -653,7 +534,6 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 		}
 	}
 
-	// Give gun our viewangles
 	if( pparams->health <= 0 )
 	{
 		VectorCopy( dead_viewangles, view->angles );
@@ -663,15 +543,12 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 		VectorCopy( pparams->cl_viewangles, view->angles );
 	}
 
-	// set up gun position
 	V_CalcGunAngle( pparams );
 
-	// Use predicted origin as view origin.
 	VectorCopy( pparams->simorg, view->origin );      
 	view->origin[2] += waterOffset;
 	VectorAdd( view->origin, pparams->viewheight, view->origin );
 
-	// Let the viewmodel shake at about 10% of the amplitude
 	gEngfuncs.V_ApplyShake( view->origin, view->angles, 0.9f );
 
 	for( i = 0; i < 3; i++ )
@@ -680,18 +557,11 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 	}
 	view->origin[2] += bob;
 
-	// throw in a little tilt.
-	view->angles[YAW] -= bob * 0.5f;
-	view->angles[ROLL] -= bob * 1.0f;
-	view->angles[PITCH] -= bob * 0.3f;
+	// NOTA: Se eliminaron los tilts asimetricos viejos de HL1 (bob * 1.0f) 
+	// para que no se sumen hacia la izquierda con el nuevo vaiven en arco.
 
-	// pushing the view origin down off of the same X/Z plane as the ent's origin will give the
-	// gun a very nice 'shifting' effect when the player looks up/down. If there is a problem
-	// with view model distortion, this may be a cause. (SJB). 
 	view->origin[2] -= 1.0f;
 
-	// fudge position around to keep amount of weapon visible
-	// roughly equal with different FOV
 	if( pparams->viewsize == 110.0f )
 	{
 		view->origin[2] += 1.0f;
@@ -708,41 +578,54 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 	{
 		view->origin[2] += 0.5f;
 	}
-	// Aplicar retraso fisico de arma estilo Half-Life 2 (ahora si en view->origin final)
+
+	// Retraso fisico de arma estilo Half-Life 2
 	V_CalcViewModelLag( pparams, view->origin, view->angles, pparams->viewangles );
 
 	// Desplazamiento fisico lateral de brazos al hacer strafe (estilo Battlefield 3)
+	float flStrafeScalePos = cl_weapon_strafe ? cl_weapon_strafe->value : 1.0f;
 	static float flBodyStrafePos = 0.0f;
 	float flSideVel = DotProduct( pparams->simvel, pparams->right );
-	flBodyStrafePos += ( flSideVel - flBodyStrafePos ) * pparams->frametime * 8.0f;
-	VectorMA( view->origin, -flBodyStrafePos * 0.006f, pparams->right, view->origin );
+	flBodyStrafePos += ( flSideVel - flBodyStrafePos ) * Q_min( pparams->frametime * 8.0f, 1.0f );
+	VectorMA( view->origin, -flBodyStrafePos * 0.0055f * flStrafeScalePos, pparams->right, view->origin );
 
-		// Desplazamiento vertical de brazos al saltar y caer (equilibrado)
+	// Desplazamiento vertical de brazos al saltar y caer (equilibrado)
+	float flJumpScalePos = cl_weapon_jump ? cl_weapon_jump->value : 1.0f;
 	static float flBodyAirZ = 0.0f;
 	float flTargetZ = ( pparams->simvel[ 2 ] / 320.0f ) * -2.4f;
 	if ( flTargetZ > 2.6f ) flTargetZ = 2.6f;
 	if ( flTargetZ < -2.6f ) flTargetZ = -2.6f;
-	flBodyAirZ += ( flTargetZ - flBodyAirZ ) * pparams->frametime * 8.0f;
-	view->origin[ 2 ] += flBodyAirZ;
+	flBodyAirZ += ( flTargetZ - flBodyAirZ ) * Q_min( pparams->frametime * 8.0f, 1.0f );
+	view->origin[ 2 ] += flBodyAirZ * flJumpScalePos;
 
-	// Vaiven de manos de lado a lado al caminar (pasos con peso)
+	// === VAIVEN EN ARCO (FIGURA EN U) AL CAMINAR / CORRER (ESTILO BF3 / GMOD) ===
+	float flWalkBobScale = cl_weapon_walkbob ? cl_weapon_walkbob->value : 1.0f;
+	static float flBobBlend = 0.0f;
 	float flWalkSpeed = pparams->simvel.Length2D();
-	if ( pparams->onground != -1 && flWalkSpeed > 20.0f )
+	float flTargetBlend = ( pparams->onground != -1 && flWalkSpeed > 20.0f ) ? Q_min( flWalkSpeed / 320.0f, 1.15f ) : 0.0f;
+	
+	// Suaviza el inicio y fin del paso para que no corte de golpe al detenerse
+	flBobBlend += ( flTargetBlend - flBobBlend ) * Q_min( pparams->frametime * 9.0f, 1.0f );
+
+	if ( flBobBlend > 0.001f && flWalkBobScale > 0.0f )
 	{
-		float flStepCycle = sin( pparams->time * 9.5f ) * ( flWalkSpeed / 320.0f );
-		VectorMA( view->origin, flStepCycle * 1.1f, pparams->right, view->origin );
-		view->angles[ ROLL ] += flStepCycle * 2.2f;
+		float flPhase = pparams->time * 8.5f;
+		float flSwingX = sin( flPhase );              // Izquierda <-> Derecha
+		float flSwingY = -fabs( cos( flPhase ) );      // Sube y baja en cada pisada (doble frecuencia)
+
+		VectorMA( view->origin, flSwingX * 0.85f * flBobBlend * flWalkBobScale, pparams->right, view->origin );
+		view->origin[2] += flSwingY * 0.55f * flBobBlend * flWalkBobScale;
+
+		view->angles[ROLL]  += flSwingX * 1.4f * flBobBlend * flWalkBobScale;
+		view->angles[YAW]   -= flSwingX * 0.8f * flBobBlend * flWalkBobScale;
+		view->angles[PITCH] += flSwingY * 0.9f * flBobBlend * flWalkBobScale;
 	}
 
-	// Add in the punchangle, if any
 	VectorAdd( pparams->viewangles, pparams->punchangle, pparams->viewangles );
-
-	// Include client side punch, too
 	VectorAdd( pparams->viewangles, (float *)&g_ev_punchangle, pparams->viewangles );
 
 	V_DropPunchAngle( pparams->frametime, (float *)&g_ev_punchangle );
 
-	// smooth out stair step ups
 #if 1
 	if( !pparams->smoothing && pparams->onground && pparams->simorg[2] - oldz > 0.0f )
 	{
@@ -751,7 +634,6 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 		steptime = pparams->time - lasttime;
 
 		if( steptime < 0 )
-		//FIXME		I_Error( "steptime < 0" );
 			steptime = 0;
 
 		oldz += steptime * 150.0f;
@@ -783,7 +665,6 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 		}
 	}
 
-	// Smooth out whole view in multiplayer when on trains, lifts
 	if( cl_vsmoothing && cl_vsmoothing->value &&
 		( pparams->smoothing && ( pparams->maxclients > 1 ) ) )
 	{
@@ -806,7 +687,6 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 
 		if( i < ORIGIN_MASK && ViewInterp.OriginTime[foundidx & ORIGIN_MASK] != 0.0f )
 		{
-			// Interpolate
 			vec3_t delta;
 			double frac;
 			double dt;
@@ -820,7 +700,6 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 				VectorSubtract( ViewInterp.Origins[( foundidx + 1 ) & ORIGIN_MASK], ViewInterp.Origins[foundidx & ORIGIN_MASK], delta );
 				VectorMA( ViewInterp.Origins[foundidx & ORIGIN_MASK], frac, delta, neworg );
 
-				// Dont interpolate large changes
 				if( Length( delta ) < 64.0f )
 				{
 					VectorSubtract( neworg, pparams->simorg, delta );
@@ -833,37 +712,30 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 		}
 	}
 
-	// Store off v_angles before munging for third person
 	v_angles = pparams->viewangles;
 	v_client_aimangles = pparams->cl_viewangles;
 	v_lastAngles = pparams->viewangles;
-	//v_cl_angles = pparams->cl_viewangles;	// keep old user mouse angles !
 	if( CL_IsThirdPerson() )
 	{
 		VectorCopy( camAngles, pparams->viewangles );
 	}
 
-	// Apply this at all times
 	{
 		float pitch = pparams->viewangles[0];
 
-		// Normalize angles
 		if( pitch > 180.0f )
 			pitch -= 360.0f;
 		else if( pitch < -180.0f )
 			pitch += 360.0f;
 
-		// Player pitch is inverted
 		pitch /= -3.0f;
 
-		// Slam local player's pitch value
 		ent->angles[0] = pitch;
 		ent->curstate.angles[0] = pitch;
 		ent->prevstate.angles[0] = pitch;
 		ent->latched.prevangles[0] = pitch;
 	}
 
-	// override all previous settings if the viewent isn't the client
 	if( pparams->viewentity > pparams->maxclients )
 	{
 		cl_entity_t *viewentity;
@@ -873,7 +745,6 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 			VectorCopy( viewentity->origin, pparams->vieworg );
 			VectorCopy( viewentity->angles, pparams->viewangles );
 
-			// Store off overridden viewangles
 			v_angles = pparams->viewangles;
 		}
 	}
@@ -923,7 +794,7 @@ void V_SmoothInterpolateAngles( float * startAngle, float * endAngle, float * fi
 			{
 				float h = absd / threshhold;
 				h *= h;
-				frac *= h;  // slow down last degrees
+				frac *= h;
 			}
 
 			if( frac > absd )
@@ -947,7 +818,6 @@ void V_SmoothInterpolateAngles( float * startAngle, float * endAngle, float * fi
 	NormalizeAngles( finalAngle );
 }
 
-// Get the origin of the Observer based around the target's position and angles
 void V_GetChaseOrigin( float * angles, float * origin, float distance, float * returnvec )
 {
 	vec3_t vecEnd;
@@ -956,11 +826,10 @@ void V_GetChaseOrigin( float * angles, float * origin, float distance, float * r
 	pmtrace_t *trace = 0;
 	int maxLoops = 8;
 
-	int ignoreent = -1;	// first, ignore no entity
+	int ignoreent = -1;
 
 	cl_entity_t *ent = NULL;
 
-	// Trace back from the target using the player's view angles
 	AngleVectors( angles, forward, NULL, NULL );
 
 	VectorScale( forward, -1, forward );
@@ -973,85 +842,35 @@ void V_GetChaseOrigin( float * angles, float * origin, float distance, float * r
 	{
 		trace = gEngfuncs.PM_TraceLine( vecStart, vecEnd, PM_TRACELINE_PHYSENTSONLY, 2, ignoreent );
 
-		// WARNING! trace->ent is is the number in physent list not the normal entity number
-
 		if( trace->ent <= 0)
-			break;	// we hit the world or nothing, stop trace
+			break;
 
 		ent = gEngfuncs.GetEntityByIndex( PM_GetPhysEntInfo( trace->ent ) );
 
 		if( ent == NULL )
 			break;
 
-		// hit non-player solid BSP , stop here
 		if( ent->curstate.solid == SOLID_BSP && !ent->player ) 
 			break;
 
-		// if close enought to end pos, stop, otherwise continue trace
 		if( Distance( trace->endpos, vecEnd ) < 1.0f )
 		{
 			break;
 		}
 		else
 		{
-			ignoreent = trace->ent;	// ignore last hit entity
+			ignoreent = trace->ent;
 			VectorCopy( trace->endpos, vecStart );
 		}
 
 		maxLoops--;
 	}
 	assert( trace );
-/*	if( ent )
-	{
-		gEngfuncs.Con_Printf( "Trace loops %i , entity %i, model %s, solid %i\n",(8-maxLoops),ent->curstate.number, ent->model->name , ent->curstate.solid );
-	} */
 
 	VectorMA( trace->endpos, 4, trace->plane.normal, returnvec );
 
-	v_lastDistance = Distance( trace->endpos, origin );	// real distance without offset
+	v_lastDistance = Distance( trace->endpos, origin );
 }
-
-/*void V_GetDeathCam( cl_entity_t * ent1, cl_entity_t * ent2, float * angle, float * origin )
-{
-	float newAngle[3]; float newOrigin[3];
-
-	float distance = 168.0f;
-
-	v_lastDistance += v_frametime * 96.0f;	// move unit per seconds back
-
-	if( v_resetCamera )
-		v_lastDistance = 64.0f;
-
-	if( distance > v_lastDistance )
-		distance = v_lastDistance;
-
-	VectorCopy( ent1->origin, newOrigin );
-
-	if( ent1->player )
-		newOrigin[2] += 17.0f; // head level of living player
-
-	// get new angle towards second target
-	if( ent2 )
-	{
-		VectorSubtract( ent2->origin, ent1->origin, newAngle );
-		VectorAngles( newAngle, newAngle );
-		newAngle[0] = -newAngle[0];
-	}
-	else
-	{
-		// if no second target is given, look down to dead player
-		newAngle[0] = 90.0f;
-		newAngle[1] = 0.0f;
-		newAngle[2] = 0.0f;
-	}
-
-	// and smooth view
-	V_SmoothInterpolateAngles( v_lastAngles, newAngle, angle, 120.0f );
-	
-	V_GetChaseOrigin( angle, newOrigin, distance, origin );
-
-	VectorCopy( angle, v_lastAngles );
-}*/
 
 void V_GetSingleTargetCam( cl_entity_t * ent1, float * angle, float * origin )
 {
@@ -1059,21 +878,18 @@ void V_GetSingleTargetCam( cl_entity_t * ent1, float * angle, float * origin )
 
 	int flags = gHUD.m_Spectator.m_iObserverFlags;
 
-	// see is target is a dead player
 	qboolean deadPlayer = ent1->player && ( ent1->curstate.solid == SOLID_NOT );
 
 	float dfactor = ( flags & DRC_FLAG_DRAMATIC ) ? -1.0f : 1.0f;
 
-	float distance = 112.0f + ( 16.0f * dfactor ); // get close if dramatic;
+	float distance = 112.0f + ( 16.0f * dfactor );
 
-	// go away in final scenes or if player just died
 	if( flags & DRC_FLAG_FINAL )
 		distance *= 2.0f;	
 	else if( deadPlayer )
 		distance *= 1.5f;	
 
-	// let v_lastDistance float smoothly away
-	v_lastDistance += v_frametime * 32.0f;	// move unit per seconds back
+	v_lastDistance += v_frametime * 32.0f;
 
 	if( distance > v_lastDistance )
 		distance = v_lastDistance;
@@ -1083,28 +899,23 @@ void V_GetSingleTargetCam( cl_entity_t * ent1, float * angle, float * origin )
 	if( ent1->player )
 	{
 		if( deadPlayer )  
-			newOrigin[2] += 2.0f;	//laying on ground
+			newOrigin[2] += 2.0f;
 		else
-			newOrigin[2] += 17.0f; // head level of living player
+			newOrigin[2] += 17.0f;
 	}
 	else
-		newOrigin[2]+= 8.0f;	// object, tricky, must be above bomb in CS
+		newOrigin[2]+= 8.0f;
 
-	// we have no second target, choose view direction based on
-	// show front of primary target
 	VectorCopy( ent1->angles, newAngle );
 
-	// show dead players from front, normal players back
 	if( flags & DRC_FLAG_FACEPLAYER )
 		newAngle[1] += 180.0f;
 
-	newAngle[0] += 12.5f * dfactor; // lower angle if dramatic
+	newAngle[0] += 12.5f * dfactor;
 
-	// if final scene (bomb), show from real high pos
 	if( flags & DRC_FLAG_FINAL )
 		newAngle[0] = 22.5f; 
 
-	// choose side of object/player			
 	if( flags & DRC_FLAG_SIDE )
 		newAngle[1] += 22.5f;
 	else
@@ -1112,7 +923,6 @@ void V_GetSingleTargetCam( cl_entity_t * ent1, float * angle, float * origin )
 
 	V_SmoothInterpolateAngles( v_lastAngles, newAngle, angle, 120.0f );
 
-	// HACK, if player is dead don't clip against his dead body, can't check this
 	V_GetChaseOrigin( angle, newOrigin, distance, origin );
 }
 
@@ -1152,14 +962,12 @@ void V_GetDoubleTargetsCam( cl_entity_t *ent1, cl_entity_t *ent2, float *angle, 
 
 	float dfactor = ( flags & DRC_FLAG_DRAMATIC ) ? -1.0f : 1.0f;
 
-	float distance = 112.0f + ( 16.0f * dfactor ); // get close if dramatic;
+	float distance = 112.0f + ( 16.0f * dfactor );
 
-	// go away in final scenes or if player just died
 	if( flags & DRC_FLAG_FINAL )
 		distance *= 2.0f;	
 
-	// let v_lastDistance float smoothly away
-	v_lastDistance += v_frametime * 32.0f;	// move unit per seconds back
+	v_lastDistance += v_frametime * 32.0f;
 
 	if( distance > v_lastDistance )
 		distance = v_lastDistance;
@@ -1167,18 +975,16 @@ void V_GetDoubleTargetsCam( cl_entity_t *ent1, cl_entity_t *ent2, float *angle, 
 	VectorCopy( ent1->origin, newOrigin );
 
 	if( ent1->player )
-		newOrigin[2] += 17.0f; // head level of living player
+		newOrigin[2] += 17.0f;
 	else
-		newOrigin[2] += 8.0f;	// object, tricky, must be above bomb in CS
+		newOrigin[2] += 8.0f;
 
-	// get new angle towards second target
 	VectorSubtract( ent2->origin, ent1->origin, newAngle );
 
 	VectorAngles( newAngle, newAngle );
 	newAngle[0] = -newAngle[0];
 
-	// set angle diffrent in Dramtaic scenes
-	newAngle[0] += 12.5f * dfactor; // lower angle if dramatic
+	newAngle[0] += 12.5f * dfactor;
 
 	if( flags & DRC_FLAG_SIDE )
 		newAngle[1] += 22.5f;
@@ -1189,21 +995,17 @@ void V_GetDoubleTargetsCam( cl_entity_t *ent1, cl_entity_t *ent2, float *angle, 
 
 	if( ( d < v_cameraFocusAngle) && ( v_cameraMode == CAM_MODE_RELAX ) )
 	{
-		// difference is to small and we are in relax camera mode, keep viewangles
 		VectorCopy( v_lastAngles, newAngle );
 	}
 	else if( ( d < v_cameraRelaxAngle ) && ( v_cameraMode == CAM_MODE_FOCUS ) )
 	{
-		// we catched up with our target, relax again
 		v_cameraMode = CAM_MODE_RELAX;
 	}
 	else
 	{
-		// target move too far away, focus camera again
 		v_cameraMode = CAM_MODE_FOCUS;
 	}
 
-	// and smooth view, if not a scene cut
 	if( v_resetCamera || ( v_cameraMode == CAM_MODE_RELAX ) )
 	{
 		VectorCopy( newAngle, angle );
@@ -1215,17 +1017,12 @@ void V_GetDoubleTargetsCam( cl_entity_t *ent1, cl_entity_t *ent2, float *angle, 
 
 	V_GetChaseOrigin( newAngle, newOrigin, distance, origin );
 
-	// move position up, if very close at target
 	if( v_lastDistance < 64.0f )
 		origin[2] += 16.0f * ( 1.0f - ( v_lastDistance / 64.0f ) );
 
-	// calculate angle to second target
 	VectorSubtract( ent2->origin, origin, tempVec );
 	VectorAngles( tempVec, tempVec );
 	tempVec[0] = -tempVec[0];
-
-	/* take middle between two viewangles
-	InterpolateAngles( newAngle, tempVec, newAngle, 0.5f ); */
 }
 
 void V_GetDirectedChasePosition(cl_entity_t *ent1, cl_entity_t *ent2,float *angle, float *origin)
@@ -1233,38 +1030,30 @@ void V_GetDirectedChasePosition(cl_entity_t *ent1, cl_entity_t *ent2,float *angl
 	if( v_resetCamera )
 	{
 		v_lastDistance = 4096.0f;
-		// v_cameraMode = CAM_MODE_FOCUS;
 	}
 
 	if( ( ent2 == (cl_entity_t*)0xFFFFFFFF ) || ( ent1->player && ( ent1->curstate.solid == SOLID_NOT ) ) )
 	{
-		// we have no second target or player just died
 		V_GetSingleTargetCam( ent1, angle, origin );
 	}
 	else if( ent2 )
 	{
-		// keep both target in view
 		V_GetDoubleTargetsCam( ent1, ent2, angle, origin );
 	}
 	else
 	{
-		// second target disappeard somehow (dead)
-
-		// keep last good viewangle
 		float newOrigin[3];
 
 		int flags = gHUD.m_Spectator.m_iObserverFlags;
 
 		float dfactor = ( flags & DRC_FLAG_DRAMATIC ) ? -1.0f : 1.0f;
 
-		float distance = 112.0f + ( 16.0f * dfactor ); // get close if dramatic;
+		float distance = 112.0f + ( 16.0f * dfactor );
 
-		// go away in final scenes or if player just died
 		if( flags & DRC_FLAG_FINAL )
 			distance *= 2.0f;	
 
-		// let v_lastDistance float smoothly away
-		v_lastDistance+= v_frametime * 32.0f;	// move unit per seconds back
+		v_lastDistance+= v_frametime * 32.0f;
 
 		if( distance > v_lastDistance )
 			distance = v_lastDistance;
@@ -1272,9 +1061,9 @@ void V_GetDirectedChasePosition(cl_entity_t *ent1, cl_entity_t *ent2,float *angl
 		VectorCopy( ent1->origin, newOrigin );
 
 		if( ent1->player )
-			newOrigin[2] += 17.0f; // head level of living player
+			newOrigin[2] += 17.0f;
 		else
-			newOrigin[2] += 8.0f;	// object, tricky, must be above bomb in CS
+			newOrigin[2] += 8.0f;
 
 		V_GetChaseOrigin( angle, newOrigin, distance, origin );
 	}
@@ -1293,7 +1082,6 @@ void V_GetChasePos( int target, float *cl_angles, float *origin, float *angles )
 	
 	if( !ent )
 	{
-		// just copy a save in-map position
 		VectorCopy( vJumpAngles, angles );
 		VectorCopy( vJumpOrigin, origin );
 		return;
@@ -1310,7 +1098,7 @@ void V_GetChasePos( int target, float *cl_angles, float *origin, float *angles )
 	}
 	else
 	{
-		if( cl_angles == NULL )	// no mouse angles given, use entity angles ( locked mode )
+		if( cl_angles == NULL )
 		{
 			VectorCopy( ent->angles, angles);
 			angles[0] *= -1.0f;
@@ -1320,7 +1108,7 @@ void V_GetChasePos( int target, float *cl_angles, float *origin, float *angles )
 
 		VectorCopy( ent->origin, origin );
 
-		origin[2] += 28.0f; // DEFAULT_VIEWHEIGHT - some offset
+		origin[2] += 28.0f;
 
 		V_GetChaseOrigin( angles, origin, cl_chasedist->value, origin );
 	}
@@ -1337,7 +1125,6 @@ void V_GetInEyePos( int target, float *origin, float *angles )
 {
 	if( !target )
 	{
-		// just copy a save in-map position
 		VectorCopy ( vJumpAngles, angles );
 		VectorCopy ( vJumpOrigin, origin );
 		return;
@@ -1351,19 +1138,17 @@ void V_GetInEyePos( int target, float *origin, float *angles )
 	VectorCopy( ent->origin, origin );
 	VectorCopy( ent->angles, angles );
 
-	angles[PITCH] *= -3.0f;	// see CL_ProcessEntityUpdate()
+	angles[PITCH] *= -3.0f;
 
 	if( ent->curstate.solid == SOLID_NOT )
 	{
-		angles[ROLL] = 80.0f;	// dead view angle
-		origin[2] += -8.0f; // PM_DEAD_VIEWHEIGHT
+		angles[ROLL] = 80.0f;
+		origin[2] += -8.0f;
 	}
 	else if( ent->curstate.usehull == 1 )
-		origin[2] += 12.0f; // VEC_DUCK_VIEW;
+		origin[2] += 12.0f;
 	else
-		// exacty eye position can't be caluculated since it depends on
-		// client values like cl_bobcycle, this offset matches the default values
-		origin[2] += 28.0f; // DEFAULT_VIEWHEIGHT
+		origin[2] += 28.0f;
 }
 
 void V_GetMapFreePosition( float *cl_angles, float *origin, float *angles )
@@ -1373,7 +1158,6 @@ void V_GetMapFreePosition( float *cl_angles, float *origin, float *angles )
 
 	VectorCopy( cl_angles, angles );
 
-	// modify angles since we don't wanna see map's bottom
 	angles[0] = 51.25f + 38.75f * ( angles[0] / 90.0f );
 
 	zScaledTarget[0] = gHUD.m_Spectator.m_mapOrigin[0];
@@ -1397,31 +1181,25 @@ void V_GetMapChasePosition( int target, float *cl_angles, float *origin, float *
 
 		if( gHUD.m_Spectator.m_autoDirector->value )
 		{
-			// this is done to get the angles made by director mode
 			V_GetChasePos( target, cl_angles, origin, angles );
 			VectorCopy( ent->origin, origin );
-
-			// keep fix chase angle horizontal
 			angles[0] = 45.0f;
 		}
 		else
 		{
 			VectorCopy( cl_angles, angles );
 			VectorCopy( ent->origin, origin );
-
-			// modify angles since we don't wanna see map's bottom
 			angles[0] = 51.25f + 38.75f * ( angles[0] / 90.0f );
 		}
 	}
 	else
 	{
-		// keep out roaming position, but modify angles
 		VectorCopy( cl_angles, angles );
 		angles[0] = 51.25f + 38.75f * ( angles[0] / 90.0f );
 	}
 
 	origin[2] *= ( ( 90.0f - angles[0] ) / 90.0f );
-	angles[2] = 0.0f;	// don't roll angle (if chased player is dead)
+	angles[2] = 0.0f;
 
 	AngleVectors( angles, forward, NULL, NULL );
 
@@ -1474,12 +1252,6 @@ int V_FindViewModelByWeaponModel( int weaponindex )
 		return 0;
 }
 
-/*
-==================
-V_CalcSpectatorRefdef
-
-==================
-*/
 void V_CalcSpectatorRefdef( struct ref_params_s * pparams )
 {
 	static vec3_t velocity( 0.0f, 0.0f, 0.0f );
@@ -1491,17 +1263,14 @@ void V_CalcSpectatorRefdef( struct ref_params_s * pparams )
 
 	pparams->onlyClientDraw = false;
 
-	// refresh position
 	VectorCopy( pparams->simorg, v_sim_org );
 
-	// get old values
 	VectorCopy( pparams->cl_viewangles, v_cl_angles );
 	VectorCopy( pparams->viewangles, v_angles );
 	VectorCopy( pparams->vieworg, v_origin );
 
 	if( ( g_iUser1 == OBS_IN_EYE || gHUD.m_Spectator.m_pip->value == INSET_IN_EYE ) && ent )
 	{
-		// calculate player velocity
 		float timeDiff = ent->curstate.msg_time - ent->prevstate.msg_time;
 
 		if( timeDiff > 0 )
@@ -1517,7 +1286,6 @@ void V_CalcSpectatorRefdef( struct ref_params_s * pparams )
 			VectorCopy( velocity, pparams->simvel );
 		}
 
-		// predict missing client data and set weapon model ( in HLTV mode or inset in eye mode )
 		if( gEngfuncs.IsSpectateOnly() )
 		{
 			V_GetInEyePos( g_iUser2, pparams->simorg, pparams->cl_viewangles );
@@ -1528,17 +1296,15 @@ void V_CalcSpectatorRefdef( struct ref_params_s * pparams )
 
 			if( lastWeaponModelIndex != ent->curstate.weaponmodel )
 			{
-				// weapon model changed
 				lastWeaponModelIndex = ent->curstate.weaponmodel;
 				lastViewModelIndex = V_FindViewModelByWeaponModel( lastWeaponModelIndex );
 				if( lastViewModelIndex )
 				{
-					gEngfuncs.pfnWeaponAnim( 0, 0 ); // reset weapon animation
+					gEngfuncs.pfnWeaponAnim( 0, 0 );
 				}
 				else
 				{
-					// model not found
-					gunModel->model = NULL;	// disable weapon model
+					gunModel->model = NULL;
 					lastWeaponModelIndex = lastViewModelIndex = 0;
 				}
 			}
@@ -1553,14 +1319,13 @@ void V_CalcSpectatorRefdef( struct ref_params_s * pparams )
 			}
 			else
 			{
-				gunModel->model = NULL;	// disable weaopn model
+				gunModel->model = NULL;
 			}
 		}
 		else
 		{
-			// only get viewangles from entity
 			VectorCopy( ent->angles, pparams->cl_viewangles );
-			pparams->cl_viewangles[PITCH] *= -3.0f;	// see CL_ProcessEntityUpdate()
+			pparams->cl_viewangles[PITCH] *= -3.0f;
 		}
 	}
 
@@ -1568,7 +1333,6 @@ void V_CalcSpectatorRefdef( struct ref_params_s * pparams )
 
 	if( pparams->nextView == 0 )
 	{
-		// first renderer cycle, full screen
 		switch( g_iUser1 )
 		{
 			case OBS_CHASE_LOCKED:
@@ -1580,7 +1344,6 @@ void V_CalcSpectatorRefdef( struct ref_params_s * pparams )
 			case OBS_ROAMING:
 				VectorCopy( v_cl_angles, v_angles );
 				VectorCopy( v_sim_org, v_origin );
-				// override values if director is active
 				gHUD.m_Spectator.GetDirectorCamera(v_origin, v_angles);
 				break;
 			case OBS_IN_EYE:
@@ -1597,21 +1360,18 @@ void V_CalcSpectatorRefdef( struct ref_params_s * pparams )
 		}
 
 		if( gHUD.m_Spectator.m_pip->value )
-			pparams->nextView = 1;	// force a second renderer view
+			pparams->nextView = 1;
 
 		gHUD.m_Spectator.m_iDrawCycle = 0;
 	}
 	else
 	{
-		// second renderer cycle, inset window
-		// set inset parameters
-		pparams->viewport[0] = XRES_HD( gHUD.m_Spectator.m_OverviewData.insetWindowX );	// change viewport to inset window
+		pparams->viewport[0] = XRES_HD( gHUD.m_Spectator.m_OverviewData.insetWindowX );
 		pparams->viewport[1] = YRES_HD( gHUD.m_Spectator.m_OverviewData.insetWindowY );
 		pparams->viewport[2] = XRES_HD( gHUD.m_Spectator.m_OverviewData.insetWindowWidth );
 		pparams->viewport[3] = YRES_HD( gHUD.m_Spectator.m_OverviewData.insetWindowHeight );
-		pparams->nextView = 0;	// on further view
+		pparams->nextView = 0;
 
-		// override some settings in certain modes
 		switch( (int)gHUD.m_Spectator.m_pip->value )
 		{
 			case INSET_CHASE_FREE:
@@ -1636,7 +1396,6 @@ void V_CalcSpectatorRefdef( struct ref_params_s * pparams )
 		gHUD.m_Spectator.m_iDrawCycle = 1;
 	}
 
-	// write back new values into pparams
 	VectorCopy( v_cl_angles, pparams->cl_viewangles );
 	VectorCopy( v_angles, pparams->viewangles )
 	VectorCopy( v_origin, pparams->vieworg );
@@ -1644,12 +1403,11 @@ void V_CalcSpectatorRefdef( struct ref_params_s * pparams )
 
 void DLLEXPORT V_CalcRefdef( struct ref_params_s *pparams )
 {
-	// intermission / finale rendering
 	if( pparams->intermission )
 	{
 		V_CalcIntermissionRefdef( pparams );	
 	}
-	else if( pparams->spectator || g_iUser1 )	// g_iUser true if in spectator mode
+	else if( pparams->spectator || g_iUser1 )
 	{
 		V_CalcSpectatorRefdef( pparams );	
 	}
@@ -1657,32 +1415,8 @@ void DLLEXPORT V_CalcRefdef( struct ref_params_s *pparams )
 	{
 		V_CalcNormalRefdef( pparams );
 	}
-/*
-// Example of how to overlay the whole screen with red at 50 % alpha
-#define SF_TEST	1
-#if SF_TEST
-	{
-		screenfade_t sf;
-		gEngfuncs.pfnGetScreenFade( &sf );
-
-		sf.fader = 255;
-		sf.fadeg = 0;
-		sf.fadeb = 0;
-		sf.fadealpha = 128;
-		sf.fadeFlags = FFADE_STAYOUT | FFADE_OUT;
-
-		gEngfuncs.pfnSetScreenFade( &sf );
-	}
-#endif
-*/
 }
 
-/*
-=============
-V_DropPunchAngle
-
-=============
-*/
 void V_DropPunchAngle( float frametime, float *ev_punchangle )
 {
 	float len;
@@ -1693,13 +1427,6 @@ void V_DropPunchAngle( float frametime, float *ev_punchangle )
 	VectorScale( ev_punchangle, len, ev_punchangle );
 }
 
-/*
-=============
-V_PunchAxis
-
-Client side punch effect
-=============
-*/
 void V_PunchAxis( int axis, float punch )
 {
 	g_ev_punchangle[axis] = punch;
@@ -1719,90 +1446,16 @@ void V_Init( void )
 	v_centermove = gEngfuncs.pfnRegisterVariable( "v_centermove", "0.15", 0 );
 	v_centerspeed = gEngfuncs.pfnRegisterVariable( "v_centerspeed","500", 0 );
 
-	cl_bobcycle = gEngfuncs.pfnRegisterVariable( "cl_bobcycle","0.8", 0 );// best default for my experimental gun wag (sjb)
-	cl_bob = gEngfuncs.pfnRegisterVariable( "cl_bob","0.01", FCVAR_ARCHIVE );// best default for my experimental gun wag (sjb)
+	cl_bobcycle = gEngfuncs.pfnRegisterVariable( "cl_bobcycle","0.8", 0 );
+	cl_bob = gEngfuncs.pfnRegisterVariable( "cl_bob","0.01", FCVAR_ARCHIVE );
 	cl_bobup = gEngfuncs.pfnRegisterVariable( "cl_bobup","0.5", 0 );
 	cl_waterdist = gEngfuncs.pfnRegisterVariable( "cl_waterdist","4", 0 );
 	cl_chasedist = gEngfuncs.pfnRegisterVariable( "cl_chasedist","112", 0 );
+
+	// Registro de comandos personalizados con FCVAR_ARCHIVE (se guardan solos en config.cfg)
+	cl_weapon_lag     = gEngfuncs.pfnRegisterVariable( "cl_weapon_lag", "1.0", FCVAR_ARCHIVE );
+	cl_weapon_strafe  = gEngfuncs.pfnRegisterVariable( "cl_weapon_strafe", "1.0", FCVAR_ARCHIVE );
+	cl_weapon_jump    = gEngfuncs.pfnRegisterVariable( "cl_weapon_jump", "1.0", FCVAR_ARCHIVE );
+	cl_weapon_walkbob = gEngfuncs.pfnRegisterVariable( "cl_weapon_walkbob", "1.0", FCVAR_ARCHIVE );
+	cl_cam_tilt       = gEngfuncs.pfnRegisterVariable( "cl_cam_tilt", "1.0", FCVAR_ARCHIVE );
 }
-
-//#define TRACE_TEST	1
-#if TRACE_TEST
-
-extern float in_fov;
-/*
-====================
-CalcFov
-====================
-*/
-float CalcFov( float fov_x, float width, float height )
-{
-	float a;
-	float x;
-
-	if( fov_x < 1.0f || fov_x > 179.0f )
-		fov_x = 90.0f;	// error, set to 90
-
-	x = width / tan( fov_x / 360.0f * M_PI_F );
-
-	a = atan ( height / x );
-
-	a = a * 360.0f / M_PI_F;
-
-	return a;
-}
-
-int hitent = -1;
-
-void V_Move( int mx, int my )
-{
-	float fov;
-	float fx, fy;
-	float dx, dy;
-	float c_x, c_y;
-	float dX, dY;
-	vec3_t forward, up, right;
-	vec3_t newangles;
-
-	vec3_t farpoint;
-	pmtrace_t tr;
-
-	fov = CalcFov( in_fov, (float)ScreenWidth, (float)ScreenHeight );
-
-	c_x = (float)ScreenWidth / 2.0f;
-	c_y = (float)ScreenHeight / 2.0f;
-
-	dx = (float)mx - c_x;
-	dy = (float)my - c_y;
-
-	// Proportion we moved in each direction
-	fx = dx / c_x;
-	fy = dy / c_y;
-
-	dX = fx * in_fov / 2.0f;
-	dY = fy * fov / 2.0f;
-
-	newangles = v_angles;
-
-	newangles[YAW] -= dX;
-	newangles[PITCH] += dY;
-
-	// Now rotate v_forward around that point
-	AngleVectors( newangles, forward, right, up );
-
-	farpoint = v_origin + 8192 * forward;
-
-	// Trace
-	tr = *( gEngfuncs.PM_TraceLine( (float *)&v_origin, (float *)&farpoint, PM_TRACELINE_PHYSENTSONLY, 2 /*point sized hull*/, -1 ) );
-
-	if( tr.fraction != 1.0f && tr.ent != 0 )
-	{
-		hitent = PM_GetPhysEntInfo( tr.ent );
-		PM_ParticleLine( (float *)&v_origin, (float *)&tr.endpos, 5, 1.0f, 0.0f );
-	}
-	else
-	{
-		hitent = -1;
-	}
-}
-#endif
