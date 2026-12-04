@@ -21,10 +21,86 @@
 #include "pm_shared.h"
 
 void Game_AddObjects( void );
+extern int CL_IsThirdPerson( void );
 
 extern vec3_t v_origin;
 
 int g_iAlive = 1;
+
+static cl_entity_t g_PlayerFP;
+static cvar_t *cl_firstperson_body = NULL;
+
+static void UpdateFirstPersonBody( void )
+{
+	if( !cl_firstperson_body )
+	{
+		cl_firstperson_body = gEngfuncs.pfnRegisterVariable( "cl_firstperson_body", "1", FCVAR_ARCHIVE );
+	}
+
+	if( !cl_firstperson_body || cl_firstperson_body->value <= 0.0f )
+		return;
+
+	if( !g_iAlive || g_iUser1 || CL_IsThirdPerson() )
+		return;
+
+	cl_entity_t *player = gEngfuncs.GetLocalPlayer();
+	if( !player )
+		return;
+
+	int modelindex = 0;
+	struct model_s *mod = gEngfuncs.CL_LoadModel( "models/player_legs.mdl", &modelindex );
+	if( !mod || modelindex <= 0 )
+		return;
+
+	g_PlayerFP = *player;
+	g_PlayerFP.player = 0;
+	g_PlayerFP.index = 0;
+	g_PlayerFP.model = mod;
+	g_PlayerFP.curstate.modelindex = modelindex;
+	g_PlayerFP.curstate.weaponmodel = 0;
+
+	// Mantener el cuerpo alineado horizontalmente sin inclinarse con la camara
+	g_PlayerFP.angles[0] = 0.0f;
+	g_PlayerFP.angles[2] = 0.0f;
+	g_PlayerFP.curstate.angles[0] = 0.0f;
+	g_PlayerFP.curstate.angles[2] = 0.0f;
+	g_PlayerFP.latched.prevangles[0] = 0.0f;
+	g_PlayerFP.latched.prevangles[2] = 0.0f;
+
+	// Detectar velocidad para conectar +supercorrer con run2
+	float speed2D = sqrt( player->curstate.velocity[0] * player->curstate.velocity[0] +
+	                      player->curstate.velocity[1] * player->curstate.velocity[1] );
+
+	cl_entity_t *vm = gEngfuncs.GetViewModel();
+	bool hasWeapon = ( vm && vm->model && vm->curstate.modelindex != 0 );
+
+	// Ocultar grupo de brazos si existe en el modelo cuando hay arma activa
+	g_PlayerFP.curstate.body = hasWeapon ? 1 : 0;
+
+	int seqRun2 = gEngfuncs.pfnGetSequenceByName( mod, "run2" );
+	int seqWalk2 = gEngfuncs.pfnGetSequenceByName( mod, "walk2handed" );
+
+	if( speed2D > 320.0f && seqRun2 >= 0 )
+	{
+		g_PlayerFP.curstate.sequence = seqRun2;
+		g_PlayerFP.curstate.gaitsequence = seqRun2;
+	}
+	else if( !hasWeapon && speed2D > 10.0f )
+	{
+		if( speed2D > 180.0f && seqRun2 >= 0 )
+		{
+			g_PlayerFP.curstate.sequence = seqRun2;
+			g_PlayerFP.curstate.gaitsequence = seqRun2;
+		}
+		else if( seqWalk2 >= 0 )
+		{
+			g_PlayerFP.curstate.sequence = seqWalk2;
+			g_PlayerFP.curstate.gaitsequence = seqWalk2;
+		}
+	}
+
+	gEngfuncs.CL_CreateVisibleEntity( ET_NORMAL, &g_PlayerFP );
+}
 
 extern "C"
 {
@@ -68,6 +144,14 @@ int DLLEXPORT HUD_AddEntity( int type, struct cl_entity_s *ent, const char *mode
 		if( (	g_iUser1 == OBS_IN_EYE || gHUD.m_Spectator.m_pip->value == INSET_IN_EYE ) &&
 				ent->index == g_iUser2 )
 			return 0;	// don't draw the player we are following in eye
+	}
+
+	// Ocultar el modelo real del jugador (y su p_model) en primera persona cuando player_legs esta activo
+	if( cl_firstperson_body && cl_firstperson_body->value > 0.0f && g_iAlive && !g_iUser1 && !CL_IsThirdPerson() )
+	{
+		cl_entity_t *player = gEngfuncs.GetLocalPlayer();
+		if( player && ent == player )
+			return 0;
 	}
 
 	return 1;
@@ -526,6 +610,8 @@ void DLLEXPORT HUD_CreateEntities( void )
 #if BEAM_TEST
 	Beams();
 #endif
+	UpdateFirstPersonBody();
+
 	// Add in any game specific objects
 	Game_AddObjects();
 
