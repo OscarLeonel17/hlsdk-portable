@@ -1,6 +1,6 @@
 //========= Copyright (c) 1996-2002, Valve LLC, All rights reserved. ============
 //
-// Purpose: View/refresh setup functions (Custom BF3 / HL2 Feel + Cvars)
+// Purpose: View/refresh setup functions (Custom BF3 / HL2 Feel + Iron Sight)
 //
 //=============================================================================
 
@@ -57,6 +57,7 @@ void VectorAngles( const float *forward, float *angles );
 
 #include "r_studioint.h"
 #include "com_model.h"
+#include "studio.h"
 
 extern engine_studio_api_t IEngineStudio;
 
@@ -103,6 +104,47 @@ cvar_t *cl_weapon_strafe;   // Inclinacion del arma al moverse de lado (def: 1.0
 cvar_t *cl_weapon_jump;     // Peso del arma y camara al saltar/caer (def: 1.0)
 cvar_t *cl_weapon_walkbob;  // Vaiven en arco al caminar/correr estilo BF3/GMod (def: 1.0)
 cvar_t *cl_cam_tilt;        // Movimiento sutil de camara del jugador al caminar/strafe (def: 1.0)
+
+// === SISTEMA DE APUNTADO (IRON SIGHT) Y SUPERCORRER ===
+cvar_t *cl_ironsight_fov;    // FOV al apuntar (def: 85)
+cvar_t *cl_sprint_fov;       // FOV al correr (def: 104)
+cvar_t *cl_ironsight_speed;  // Velocidad de transicion suave (def: 10.0)
+
+static bool g_bAiming = false;
+static bool g_bSprinting = false;
+static float g_flCurrentFOV = 100.0f;
+
+// Comando de 2 toques para el boton de apuntar: "mira_toggle"
+void Cmd_MiraToggle( void )
+{
+	g_bAiming = !g_bAiming;
+	if ( g_bAiming )
+	{
+		// Si estaba corriendo con +supercorrer, corta el sprint (estilo BF3)
+		if ( g_bSprinting )
+		{
+			g_bSprinting = false;
+			gEngfuncs.pfnClientCmd( "-supercorrer\n" );
+		}
+		gEngfuncs.pfnClientCmd( "speak touch/mira_on.wav\n" );
+	}
+}
+
+// Comandos internos para sincronizar con +supercorrer y -supercorrer
+void Cmd_SprintStart( void )
+{
+	// Si estaba apuntando, cancela el apuntado para empezar a correr
+	if ( g_bAiming )
+	{
+		g_bAiming = false;
+	}
+	g_bSprinting = true;
+}
+
+void Cmd_SprintStop( void )
+{
+	g_bSprinting = false;
+}
 
 cvar_t	v_iyaw_cycle		= {"v_iyaw_cycle", "2", 0, 2};
 cvar_t	v_iroll_cycle		= {"v_iroll_cycle", "0.5", 0, 0.5};
@@ -399,6 +441,13 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 
 	view = gEngfuncs.GetViewModel();
 
+	// Si el jugador muere, desactiva el apuntado y el sprint
+	if ( pparams->health <= 0 )
+	{
+		g_bAiming = false;
+		g_bSprinting = false;
+	}
+
 	bob = V_CalcBob( pparams );
 
 	VectorCopy( pparams->simorg, pparams->vieworg );
@@ -584,6 +633,9 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 
 	// Desplazamiento fisico lateral de brazos al hacer strafe (estilo Battlefield 3)
 	float flStrafeScalePos = cl_weapon_strafe ? cl_weapon_strafe->value : 1.0f;
+	if ( g_bAiming )
+		flStrafeScalePos *= 0.35f; // Mantiene la mira centrada al moverse de lado apuntando
+
 	static float flBodyStrafePos = 0.0f;
 	float flSideVel = DotProduct( pparams->simvel, pparams->right );
 	flBodyStrafePos += ( flSideVel - flBodyStrafePos ) * Q_min( pparams->frametime * 8.0f, 1.0f );
@@ -600,6 +652,11 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 
 	// === VAIVEN EN ARCO (FIGURA EN U) AL CAMINAR / CORRER (ESTILO BF3 / GMOD) ===
 	float flWalkBobScale = cl_weapon_walkbob ? cl_weapon_walkbob->value : 1.0f;
+	if ( g_bAiming )
+		flWalkBobScale *= 0.20f; // Estabiliza el arma al apuntar para precision
+	else if ( g_bSprinting )
+		flWalkBobScale *= 1.35f; // Vaiven mas energico al usar +supercorrer
+
 	static float flBobBlend = 0.0f;
 	float flWalkSpeed = pparams->simvel.Length2D();
 	float flTargetBlend = ( pparams->onground != -1 && flWalkSpeed > 20.0f ) ? Q_min( flWalkSpeed / 320.0f, 1.15f ) : 0.0f;
@@ -755,6 +812,42 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 		VectorCopy( view->origin, view->latched.prevorigin );
 		VectorCopy( view->angles, view->curstate.angles );
 		VectorCopy( view->angles, view->latched.prevangles );
+	}
+
+	// === FORZAR POSE BASE (SEQUENCE 0) AL APUNTAR PARA EVITAR ANIMACIONES DE MANOSEO ===
+	if ( g_bAiming && view && view->model )
+	{
+		if ( view->curstate.sequence != 0 )
+		{
+			studiohdr_t *pstudiohdr = (studiohdr_t *)IEngineStudio.Mod_Extradata( view->model );
+			if ( pstudiohdr && view->curstate.sequence < pstudiohdr->numseq )
+			{
+				mstudioseqdesc_t *pseqdesc = (mstudioseqdesc_t *)((byte *)pstudiohdr + pstudiohdr->seqindex) + view->curstate.sequence;
+				if ( strstr( pseqdesc->label, "idle" ) || strstr( pseqdesc->label, "fidget" ) )
+				{
+					gEngfuncs.pfnWeaponAnim( 0, view->curstate.body );
+				}
+			}
+		}
+	}
+
+	// === TRANSICION SUAVE DE ZOOM (IRON SIGHT 85 / NORMAL 100 / SPRINT 104) ===
+	float flBaseFOV = gEngfuncs.pfnGetCvarFloat( "default_fov" );
+	if ( flBaseFOV <= 0.0f )
+		flBaseFOV = 100.0f;
+
+	float flTargetFOV = flBaseFOV;
+	if ( g_bAiming )
+		flTargetFOV = cl_ironsight_fov ? cl_ironsight_fov->value : 85.0f;
+	else if ( g_bSprinting )
+		flTargetFOV = cl_sprint_fov ? cl_sprint_fov->value : 104.0f;
+
+	float flZoomSpeed = cl_ironsight_speed ? cl_ironsight_speed->value : 10.0f;
+	g_flCurrentFOV += ( flTargetFOV - g_flCurrentFOV ) * Q_min( pparams->frametime * flZoomSpeed, 1.0f );
+
+	if ( pparams->fov >= 70.0f || pparams->fov <= 0.0f )
+	{
+		pparams->fov = g_flCurrentFOV;
 	}
 
 	lasttime = pparams->time;
@@ -1397,7 +1490,7 @@ void V_CalcSpectatorRefdef( struct ref_params_s * pparams )
 	}
 
 	VectorCopy( v_cl_angles, pparams->cl_viewangles );
-	VectorCopy( v_angles, pparams->viewangles )
+	VectorCopy( v_angles, pparams->viewangles );
 	VectorCopy( v_origin, pparams->vieworg );
 }
 
@@ -1458,4 +1551,13 @@ void V_Init( void )
 	cl_weapon_jump    = gEngfuncs.pfnRegisterVariable( "cl_weapon_jump", "1.0", FCVAR_ARCHIVE );
 	cl_weapon_walkbob = gEngfuncs.pfnRegisterVariable( "cl_weapon_walkbob", "1.0", FCVAR_ARCHIVE );
 	cl_cam_tilt       = gEngfuncs.pfnRegisterVariable( "cl_cam_tilt", "1.0", FCVAR_ARCHIVE );
+
+	// Registro de variables y comandos de apuntado (Iron Sight) y sprint
+	cl_ironsight_fov   = gEngfuncs.pfnRegisterVariable( "cl_ironsight_fov", "85", FCVAR_ARCHIVE );
+	cl_sprint_fov      = gEngfuncs.pfnRegisterVariable( "cl_sprint_fov", "104", FCVAR_ARCHIVE );
+	cl_ironsight_speed = gEngfuncs.pfnRegisterVariable( "cl_ironsight_speed", "10.0", FCVAR_ARCHIVE );
+
+	gEngfuncs.pfnAddCommand( "mira_toggle", Cmd_MiraToggle );
+	gEngfuncs.pfnAddCommand( "_sprint_on", Cmd_SprintStart );
+	gEngfuncs.pfnAddCommand( "_sprint_off", Cmd_SprintStop );
 }
