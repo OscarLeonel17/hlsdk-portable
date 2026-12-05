@@ -3189,6 +3189,8 @@ void CBasePlayer::SelectNextItem( int iItem )
 	}
 }
 
+CBasePlayerItem *g_pPendingSwitchItem = NULL;
+float g_flPendingSwitchTime = 0.0f;
 void CBasePlayer::SelectItem( const char *pstr )
 {
 	if( !pstr )
@@ -3225,19 +3227,29 @@ void CBasePlayer::SelectItem( const char *pstr )
 
 	ResetAutoaim();
 
-	// FIX, this needs to queue them up and delay
-	if( m_pActiveItem )
+	if ( m_pActiveItem )
+	{
+		string_t oldViewModel = pev->viewmodel;
+		string_t oldWeaponModel = pev->weaponmodel;
+
 		m_pActiveItem->Holster();
+
+		pev->viewmodel = oldViewModel;
+		pev->weaponmodel = oldWeaponModel;
+
+		g_pPendingSwitchItem = pItem;
+		g_flPendingSwitchTime = gpGlobals->time + 0.65f;
+		return;
+	}
 
 	m_pLastItem = m_pActiveItem;
 	m_pActiveItem = pItem;
 
-	if( m_pActiveItem )
+	if ( m_pActiveItem )
 	{
 		m_pActiveItem->pev->oldbuttons = 1;
 		m_pActiveItem->Deploy();
 		m_pActiveItem->pev->oldbuttons = 0;
-		m_pActiveItem->UpdateItemInfo();
 	}
 }
 
@@ -3937,6 +3949,30 @@ Called every frame by the player PostThink
 */
 void CBasePlayer::ItemPostFrame()
 {
+	if ( g_pPendingSwitchItem && gpGlobals->time >= g_flPendingSwitchTime )
+	{
+		CBasePlayerItem *pNextWeapon = g_pPendingSwitchItem;
+		g_pPendingSwitchItem = NULL;
+		g_flPendingSwitchTime = 0.0f;
+
+		if ( pNextWeapon && pNextWeapon->m_pPlayer == this && pNextWeapon->CanDeploy() )
+		{
+			pev->viewmodel = 0;
+			pev->weaponmodel = 0;
+
+			m_pLastItem = m_pActiveItem;
+			m_pActiveItem = pNextWeapon;
+
+			m_pActiveItem->pev->oldbuttons = 1;
+			m_pActiveItem->Deploy();
+			m_pActiveItem->pev->oldbuttons = 0;
+		}
+		return;
+	}
+	else if ( g_pPendingSwitchItem )
+	{
+		return;
+	}
 	//static int fInSelect = FALSE;
 
 	// check if the player is using a tank
