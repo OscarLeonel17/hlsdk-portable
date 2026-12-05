@@ -30,6 +30,7 @@
 #include "weapons.h"
 #include "func_break.h"
 #include "game.h"
+#include "player.h"
 
 extern DLL_GLOBAL Vector		g_vecAttackDir;
 extern DLL_GLOBAL int			g_iSkillLevel;
@@ -1301,7 +1302,7 @@ void CBaseMonster::TraceAttack( entvars_t *pevAttacker, float flDamage, Vector v
 	{
 		if ( pevAttacker && pevAttacker != pev && FClassnameIs( pevAttacker, "player" ) && pev->health > 0 )
 		{
-			if ( bitsDamageType & ( DMG_BULLET | DMG_BUCKSHOT ) )
+			if ( bitsDamageType & DMG_BULLET )
 			{
 				CBasePlayer *pPlayer = (CBasePlayer *)CBaseEntity::Instance( pevAttacker );
 				if ( !pPlayer || !pPlayer->m_pActiveItem || !FClassnameIs( pPlayer->m_pActiveItem->pev, "weapon_357" ) )
