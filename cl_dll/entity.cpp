@@ -8,6 +8,7 @@
 // Client side entity management functions
 
 #include <memory.h>
+#include <math.h>
 
 #include "hud.h"
 #include "cl_util.h"
@@ -19,6 +20,8 @@
 #include "pm_defs.h"
 #include "pmtrace.h"	
 #include "pm_shared.h"
+#include "com_model.h"
+#include "studio.h"
 
 void Game_AddObjects( void );
 extern int CL_IsThirdPerson( void );
@@ -29,6 +32,25 @@ int g_iAlive = 1;
 
 static cl_entity_t g_PlayerFP;
 static cvar_t *cl_firstperson_body = NULL;
+
+static int FindSequenceByName( struct model_s *mod, const char *name )
+{
+	if( !mod || !name || mod->type != mod_studio )
+		return -1;
+
+	studiohdr_t *pstudiohdr = (studiohdr_t *)gEngfuncs.Mod_Extradata( mod );
+	if( !pstudiohdr )
+		return -1;
+
+	mstudioseqdesc_t *pseqdesc = (mstudioseqdesc_t *)( (byte *)pstudiohdr + pstudiohdr->seqindex );
+	for( int i = 0; i < pstudiohdr->numseq; i++ )
+	{
+		if( !stricmp( pseqdesc[i].label, name ) )
+			return i;
+	}
+
+	return -1;
+}
 
 static void UpdateFirstPersonBody( void )
 {
@@ -68,8 +90,8 @@ static void UpdateFirstPersonBody( void )
 	g_PlayerFP.latched.prevangles[2] = 0.0f;
 
 	// Detectar velocidad para conectar +supercorrer con run2
-	float speed2D = sqrt( player->curstate.velocity[0] * player->curstate.velocity[0] +
-	                      player->curstate.velocity[1] * player->curstate.velocity[1] );
+	float speed2D = sqrtf( player->curstate.velocity[0] * player->curstate.velocity[0] +
+	                       player->curstate.velocity[1] * player->curstate.velocity[1] );
 
 	cl_entity_t *vm = gEngfuncs.GetViewModel();
 	bool hasWeapon = ( vm && vm->model && vm->curstate.modelindex != 0 );
@@ -77,8 +99,8 @@ static void UpdateFirstPersonBody( void )
 	// Ocultar grupo de brazos si existe en el modelo cuando hay arma activa
 	g_PlayerFP.curstate.body = hasWeapon ? 1 : 0;
 
-	int seqRun2 = gEngfuncs.pfnGetSequenceByName( mod, "run2" );
-	int seqWalk2 = gEngfuncs.pfnGetSequenceByName( mod, "walk2handed" );
+	int seqRun2 = FindSequenceByName( mod, "run2" );
+	int seqWalk2 = FindSequenceByName( mod, "walk2handed" );
 
 	if( speed2D > 320.0f && seqRun2 >= 0 )
 	{
