@@ -22,9 +22,6 @@
 #include "pm_shared.h"
 #include "com_model.h"
 #include "studio.h"
-#include "r_studioint.h"
-
-extern engine_studio_api_t IEngineStudio;
 
 void Game_AddObjects( void );
 extern int CL_IsThirdPerson( void );
@@ -41,7 +38,7 @@ static int FindSequenceByName( struct model_s *mod, const char *name )
 	if( !mod || !name || mod->type != mod_studio )
 		return -1;
 
-	studiohdr_t *pstudiohdr = (studiohdr_t *)IEngineStudio.Mod_Extradata( mod );
+	studiohdr_t *pstudiohdr = (studiohdr_t *)gEngfuncs.Mod_Extradata( mod );
 	if( !pstudiohdr )
 		return -1;
 
@@ -58,9 +55,7 @@ static int FindSequenceByName( struct model_s *mod, const char *name )
 static void UpdateFirstPersonBody( void )
 {
 	if( !cl_firstperson_body )
-	{
 		cl_firstperson_body = gEngfuncs.pfnRegisterVariable( "cl_firstperson_body", "1", FCVAR_ARCHIVE );
-	}
 
 	if( !cl_firstperson_body || cl_firstperson_body->value <= 0.0f )
 		return;
@@ -71,7 +66,6 @@ static void UpdateFirstPersonBody( void )
 	cl_entity_t *player = gEngfuncs.GetLocalPlayer();
 	if( !player )
 		return;
-
 	int modelindex = 0;
 	struct model_s *mod = gEngfuncs.CL_LoadModel( "models/player_legs.mdl", &modelindex );
 	if( !mod || modelindex <= 0 )
@@ -83,8 +77,7 @@ static void UpdateFirstPersonBody( void )
 	g_PlayerFP.model = mod;
 	g_PlayerFP.curstate.modelindex = modelindex;
 	g_PlayerFP.curstate.weaponmodel = 0;
-
-	// Mantener el cuerpo alineado horizontalmente sin inclinarse con la camara
+	g_PlayerFP.curstate.body = 0;
 	g_PlayerFP.angles[0] = 0.0f;
 	g_PlayerFP.angles[2] = 0.0f;
 	g_PlayerFP.curstate.angles[0] = 0.0f;
@@ -92,40 +85,26 @@ static void UpdateFirstPersonBody( void )
 	g_PlayerFP.latched.prevangles[0] = 0.0f;
 	g_PlayerFP.latched.prevangles[2] = 0.0f;
 
-	// Detectar velocidad para conectar +supercorrer con run2
 	float speed2D = sqrtf( player->curstate.velocity[0] * player->curstate.velocity[0] +
 	                       player->curstate.velocity[1] * player->curstate.velocity[1] );
 
-	cl_entity_t *vm = gEngfuncs.GetViewModel();
-	bool hasWeapon = ( vm && vm->model && vm->curstate.modelindex != 0 );
-
-	// Ocultar grupo de brazos si existe en el modelo cuando hay arma activa
-	g_PlayerFP.curstate.body = hasWeapon ? 1 : 0;
-
 	int seqRun2 = FindSequenceByName( mod, "run2" );
-	int seqWalk2 = FindSequenceByName( mod, "walk2handed" );
+	int seqRun1 = FindSequenceByName( mod, "run1" );
 
 	if( speed2D > 320.0f && seqRun2 >= 0 )
 	{
 		g_PlayerFP.curstate.sequence = seqRun2;
 		g_PlayerFP.curstate.gaitsequence = seqRun2;
 	}
-	else if( !hasWeapon && speed2D > 10.0f )
+	else if( speed2D > 10.0f && seqRun1 >= 0 )
 	{
-		if( speed2D > 180.0f && seqRun2 >= 0 )
-		{
-			g_PlayerFP.curstate.sequence = seqRun2;
-			g_PlayerFP.curstate.gaitsequence = seqRun2;
-		}
-		else if( seqWalk2 >= 0 )
-		{
-			g_PlayerFP.curstate.sequence = seqWalk2;
-			g_PlayerFP.curstate.gaitsequence = seqWalk2;
-		}
+		g_PlayerFP.curstate.sequence = seqRun1;
+		g_PlayerFP.curstate.gaitsequence = seqRun1;
 	}
 
 	gEngfuncs.CL_CreateVisibleEntity( ET_NORMAL, &g_PlayerFP );
 }
+
 
 extern "C"
 {
@@ -146,7 +125,9 @@ HUD_AddEntity
 ========================
 */
 int DLLEXPORT HUD_AddEntity( int type, struct cl_entity_s *ent, const char *modelname )
-{
+{	if( !cl_firstperson_body )
+		cl_firstperson_body = gEngfuncs.pfnRegisterVariable( "cl_firstperson_body", "1", FCVAR_ARCHIVE );
+
 	switch( type )
 	{
 	case ET_NORMAL:
