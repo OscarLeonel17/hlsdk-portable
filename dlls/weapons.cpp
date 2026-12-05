@@ -386,6 +386,9 @@ void W_Precache( void )
 	PRECACHE_SOUND( "weapons/bullet_hit2.wav" );	// hit by bullet
 
 	PRECACHE_SOUND( "items/weapondrop1.wav" );// weapon falls to the ground
+	PRECACHE_SOUND( "common/desequipar.wav" );
+	PRECACHE_SOUND( "common/equipar.wav" );
+
 }
 
 TYPEDESCRIPTION	CBasePlayerItem::m_SaveData[] =
@@ -984,6 +987,7 @@ BOOL CBasePlayerWeapon::DefaultDeploy( const char *szViewModel, const char *szWe
 	m_pPlayer->pev->weaponmodel = MAKE_STRING( szWeaponModel );
 	strcpy( m_pPlayer->m_szAnimExtention, szAnimExt );
 	SendWeaponAnim( iAnim, skiplocal, body );
+	EMIT_SOUND( ENT( m_pPlayer->pev ), CHAN_ITEM, "common/equipar.wav", 1.0f, ATTN_NORM );
 
 	m_pPlayer->m_flNextAttack = UTIL_WeaponTimeBase() + 0.5f;
 	m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 1.0f;
@@ -1046,6 +1050,18 @@ int CBasePlayerWeapon::SecondaryAmmoIndex( void )
 void CBasePlayerWeapon::Holster( int skiplocal /* = 0 */ )
 { 
 	m_fInReload = FALSE; // cancel any reload in progress.
+
+	if ( m_pPlayer )
+	{
+		EMIT_SOUND( ENT( m_pPlayer->pev ), CHAN_ITEM, "common/desequipar.wav", 1.0f, ATTN_NORM );
+		int iHolsterAnim = LookupSequence( "holster" );
+		if ( iHolsterAnim >= 0 )
+		{
+			SendWeaponAnim( iHolsterAnim, skiplocal );
+		}
+		m_pPlayer->m_flNextAttack = UTIL_WeaponTimeBase() + 0.65f;
+	}
+
 	m_pPlayer->pev->viewmodel = 0; 
 	m_pPlayer->pev->weaponmodel = 0;
 }
