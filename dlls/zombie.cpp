@@ -159,10 +159,13 @@ void CZombie::PainSound( void )
 }
 void CZombie::DeathSound( void )
 {
-	switch ( RANDOM_LONG(0,1) )
+	switch ( RANDOM_LONG(0,4) )
 	{
 		case 0: EMIT_SOUND( ENT(pev), CHAN_VOICE, "zombie/zo_death1.wav", 1, ATTN_NORM ); break;
 		case 1: EMIT_SOUND( ENT(pev), CHAN_VOICE, "zombie/zo_death2.wav", 1, ATTN_NORM ); break;
+		case 2: EMIT_SOUND( ENT(pev), CHAN_VOICE, "zombie/zo_death3.wav", 1, ATTN_NORM ); break;
+		case 3: EMIT_SOUND( ENT(pev), CHAN_VOICE, "zombie/zo_death4.wav", 1, ATTN_NORM ); break;
+		case 4: EMIT_SOUND( ENT(pev), CHAN_VOICE, "zombie/zo_death5.wav", 1, ATTN_NORM ); break;
 	}
 }
 
@@ -304,7 +307,11 @@ void CZombie::Precache()
 	PRECACHE_SOUND_ARRAY( pAlertSounds );
 	PRECACHE_SOUND_ARRAY( pPainSounds );
 	PRECACHE_SOUND ("zombie/zo_death1.wav");
-    PRECACHE_SOUND ("zombie/zo_death2.wav");
+	PRECACHE_SOUND ("zombie/zo_death2.wav");
+	PRECACHE_SOUND ("zombie/zo_death3.wav");
+	PRECACHE_SOUND ("zombie/zo_death4.wav");
+	PRECACHE_SOUND ("zombie/zo_death5.wav");
+
 
 }
 
