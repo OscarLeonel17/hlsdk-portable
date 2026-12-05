@@ -22,6 +22,8 @@
 #include "pm_shared.h"
 #include "com_model.h"
 #include "studio.h"
+#include "r_studioint.h"
+extern engine_studio_api_t IEngineStudio;
 
 void Game_AddObjects( void );
 extern int CL_IsThirdPerson( void );
@@ -38,7 +40,7 @@ static int FindSequenceByName( struct model_s *mod, const char *name )
 	if( !mod || !name || mod->type != mod_studio )
 		return -1;
 
-	studiohdr_t *pstudiohdr = (studiohdr_t *)gEngfuncs.Mod_Extradata( mod );
+		studiohdr_t *pstudiohdr = (studiohdr_t *)IEngineStudio.Mod_Extradata( mod );
 	if( !pstudiohdr )
 		return -1;
 
