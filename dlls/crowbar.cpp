@@ -67,9 +67,9 @@ void CCrowbar::Precache( void )
 	PRECACHE_SOUND( "weapons/cbar_hitbod2.wav" );
 	PRECACHE_SOUND( "weapons/cbar_hitbod3.wav" );
 	PRECACHE_SOUND( "weapons/cbar_miss1.wav" );
-	PRECACHE_SOUND( "weapons/Palanca/subulawa.wav" );
-	PRECACHE_SOUND( "weapons/Palanca/subulawa2.wav" );
-	PRECACHE_SOUND( "weapons/Palanca/cbarkill.wav" );
+	PRECACHE_SOUND( "weapons/Crowbar/subulawa.wav" );
+	PRECACHE_SOUND( "weapons/Crowbar/subulawa2.wav" );
+	PRECACHE_SOUND( "weapons/Crowbar/cbarkill.wav" );
 
 	m_usCrowbar = PRECACHE_EVENT( 1, "events/crowbar.sc" );
 }
@@ -109,6 +109,10 @@ BOOL CCrowbar::Deploy()
 
 void CCrowbar::Holster( int skiplocal /* = 0 */ )
 {
+	m_flChargeStart = 0;
+#if !CLIENT_DLL
+	STOP_SOUND( ENT(m_pPlayer->pev), CHAN_VOICE, "weapons/Crowbar/subulawa.wav" );
+#endif
 	m_pPlayer->m_flNextAttack = UTIL_WeaponTimeBase() + 0.5f;
 	SendWeaponAnim( CROWBAR_HOLSTER );
 }
@@ -356,51 +360,77 @@ int CCrowbar::Swing( int fFirst )
 void CCrowbar::SecondaryAttack( void )
 {
 #if !CLIENT_DLL
-	// 1. Mientras mantienes presionado: reproduce subulawa.wav
+	if ( g_pGameRules->IsMultiplayer() )
+		return;
+#endif
+
 	if ( m_flChargeStart == 0 )
 	{
 		m_flChargeStart = gpGlobals->time;
-		EMIT_SOUND( ENT(m_pPlayer->pev), CHAN_VOICE, "weapons/Palanca/subulawa.wav", 1.0, ATTN_NORM );
+#if !CLIENT_DLL
+		EMIT_SOUND( ENT(m_pPlayer->pev), CHAN_VOICE, "weapons/Crowbar/subulawa.wav", 1.0, ATTN_NORM );
+#endif
 		SendWeaponAnim( CROWBAR_IDLE );
 	}
 
-
-#endif
-
 	m_flNextSecondaryAttack = UTIL_WeaponTimeBase() + 0.1f;
-    m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 0.05f;
-
+	m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 0.05f;
 }
 
 void CCrowbar::WeaponIdle( void )
 {
-#if !CLIENT_DLL
-	// 2. Cuando sueltas el boton para atacar
+	// Cuando sueltas el boton para atacar
 	if ( m_flChargeStart > 0 )
 	{
 		float flChargeTime = gpGlobals->time - m_flChargeStart;
 		m_flChargeStart = 0;
 
-		if ( flChargeTime >= 0.7f )
+#if !CLIENT_DLL
+		if ( g_pGameRules->IsMultiplayer() )
+			return;
+#endif
+
+		// Tiempo minimo de carga: 1.0 segundo para coincidir con el audio
+		if ( flChargeTime >= 1.0f )
 		{
-			// Detiene la carga y reproduce subulawa2.wav al atacar
-			STOP_SOUND( ENT(m_pPlayer->pev), CHAN_VOICE, "weapons/Palanca/subulawa.wav" );
-			EMIT_SOUND( ENT(m_pPlayer->pev), CHAN_WEAPON, "weapons/Palanca/subulawa2.wav", 1.0, ATTN_NORM );
-
-			SendWeaponAnim( CROWBAR_ATTACK1HIT );
-			m_pPlayer->SetAnimation( PLAYER_ATTACK1 );
-
-			UTIL_ScreenShake( m_pPlayer->pev->origin, 14.0, 110.0, 0.8, 256 );
-			m_pPlayer->pev->punchangle.x = -14;
-
 			UTIL_MakeVectors( m_pPlayer->pev->v_angle );
 			Vector vecSrc = m_pPlayer->GetGunPosition();
-			Vector vecEnd = vecSrc + gpGlobals->v_forward * 90;
+			Vector vecEnd = vecSrc + gpGlobals->v_forward * 90.0f;
 
 			TraceResult tr;
 			UTIL_TraceLine( vecSrc, vecEnd, dont_ignore_monsters, ENT(m_pPlayer->pev), &tr );
 
-			if ( tr.flFraction < 1.0 )
+			if ( tr.flFraction >= 1.0f )
+			{
+				UTIL_TraceHull( vecSrc, vecEnd, dont_ignore_monsters, head_hull, ENT(m_pPlayer->pev), &tr );
+#if !CLIENT_DLL
+				if ( tr.flFraction < 1.0f )
+				{
+					CBaseEntity *pHit = CBaseEntity::Instance( tr.pHit );
+					if ( !pHit || pHit->IsBSPModel() )
+						FindHullIntersection( vecSrc, tr, VEC_DUCK_HULL_MIN, VEC_DUCK_HULL_MAX, m_pPlayer->edict() );
+				}
+#endif
+			}
+
+			if ( tr.flFraction < 1.0f )
+			{
+				SendWeaponAnim( CROWBAR_ATTACK1HIT );
+			}
+			else
+			{
+				SendWeaponAnim( CROWBAR_ATTACK1MISS );
+			}
+
+			m_pPlayer->SetAnimation( PLAYER_ATTACK1 );
+			m_pPlayer->pev->punchangle.x = -14;
+
+#if !CLIENT_DLL
+			STOP_SOUND( ENT(m_pPlayer->pev), CHAN_VOICE, "weapons/Crowbar/subulawa.wav" );
+			EMIT_SOUND( ENT(m_pPlayer->pev), CHAN_WEAPON, "weapons/Crowbar/subulawa2.wav", 1.0, ATTN_NORM );
+			UTIL_ScreenShake( m_pPlayer->pev->origin, 14.0, 110.0, 0.8, 256 );
+
+			if ( tr.flFraction < 1.0f )
 			{
 				CBaseEntity *pEntity = CBaseEntity::Instance( tr.pHit );
 				if ( pEntity )
@@ -411,10 +441,10 @@ void CCrowbar::WeaponIdle( void )
 					pEntity->TraceAttack( m_pPlayer->pev, 850.0f, gpGlobals->v_forward, &tr, DMG_CLUB | DMG_ALWAYSGIB );
 					ApplyMultiDamage( m_pPlayer->pev, m_pPlayer->pev );
 
-					// 3. Si estaba vivo y este golpe lo mato, reproduce cbarkill.wav
+					// Si estaba vivo y este golpe lo mato, reproduce cbarkill.wav
 					if ( bWasAlive && !pEntity->IsAlive() )
 					{
-						EMIT_SOUND( ENT(m_pPlayer->pev), CHAN_ITEM, "weapons/Palanca/cbarkill.wav", 1.0, ATTN_NORM );
+						EMIT_SOUND( ENT(m_pPlayer->pev), CHAN_ITEM, "weapons/Crowbar/cbarkill.wav", 1.0, ATTN_NORM );
 					}
 
 					// Empuje brutal hacia adelante y arriba
@@ -425,18 +455,21 @@ void CCrowbar::WeaponIdle( void )
 				}
 				DecalGunshot( &tr, BULLET_PLAYER_CROWBAR );
 			}
+#endif
 
+			// Descanso de 1.0 segundo exacto antes de volver a atacar
 			m_flNextPrimaryAttack = UTIL_WeaponTimeBase() + 1.0f;
-            m_flNextSecondaryAttack = UTIL_WeaponTimeBase() + 1.2f;
-			m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 1.2f;
+			m_flNextSecondaryAttack = UTIL_WeaponTimeBase() + 1.0f;
+			m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 1.0f;
 		}
 		else
 		{
-			STOP_SOUND( ENT(m_pPlayer->pev), CHAN_VOICE, "weapons/Palanca/subulawa.wav" );
+#if !CLIENT_DLL
+			STOP_SOUND( ENT(m_pPlayer->pev), CHAN_VOICE, "weapons/Crowbar/subulawa.wav" );
+#endif
 		}
 		return;
 	}
-#endif
 
 	// Reposo normal de la palanca
 	if ( m_flTimeWeaponIdle < UTIL_WeaponTimeBase() )
@@ -445,4 +478,3 @@ void CCrowbar::WeaponIdle( void )
 		m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 70.0f / 25.0f;
 	}
 }
-
