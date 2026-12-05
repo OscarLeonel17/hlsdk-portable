@@ -26,8 +26,7 @@
 extern engine_studio_api_t IEngineStudio;
 
 void Game_AddObjects( void );
-extern int CL_IsThirdPerson( void );
-
+extern "C" int CL_IsThirdPerson( void );
 extern vec3_t v_origin;
 
 int g_iAlive = 1;
