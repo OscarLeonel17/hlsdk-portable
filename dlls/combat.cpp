@@ -1289,8 +1289,16 @@ void CBaseMonster::TraceAttack( entvars_t *pevAttacker, float flDamage, Vector v
 //=========================================================
 void CBaseMonster::TraceAttack( entvars_t *pevAttacker, float flDamage, Vector vecDir, TraceResult *ptr, int bitsDamageType )
 {
-	if( pev->takedamage )
+	if ( pev->takedamage )
 	{
+		if ( pevAttacker && pevAttacker != pev && FClassnameIs( pevAttacker, "player" ) && pev->health > 0 )
+		{
+			if ( bitsDamageType & ( DMG_BULLET | DMG_BUCKSHOT ) )
+			{
+				EMIT_SOUND_DYN( ENT(pevAttacker), CHAN_STATIC, "misc/hitmarker.wav", 1.0, ATTN_NONE, 0, PITCH_NORM );
+			}
+		}
+
 		m_LastHitGroup = ptr->iHitgroup;
 
 		switch( ptr->iHitgroup )
