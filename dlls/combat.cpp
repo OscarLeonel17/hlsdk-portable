@@ -570,6 +570,14 @@ void CBaseMonster::Killed( entvars_t *pevAttacker, int iGib )
 			CallGibMonster();
 		return;
 	}
+	if ( pevAttacker && pevAttacker != pev && FClassnameIs( pevAttacker, "player" ) )
+	{
+		CBasePlayer *pPlayer = (CBasePlayer *)CBaseEntity::Instance( pevAttacker );
+		if ( pPlayer && pPlayer->m_pActiveItem && FClassnameIs( pPlayer->m_pActiveItem->pev, "weapon_357" ) )
+		{
+			EMIT_SOUND_DYN( ENT(pevAttacker), CHAN_STATIC, "misc/critical357.wav", 1.0, ATTN_NONE, 0, PITCH_NORM );
+		}
+	}
 
 	Remember( bits_MEMORY_KILLED );
 
@@ -1295,7 +1303,11 @@ void CBaseMonster::TraceAttack( entvars_t *pevAttacker, float flDamage, Vector v
 		{
 			if ( bitsDamageType & ( DMG_BULLET | DMG_BUCKSHOT ) )
 			{
-				EMIT_SOUND_DYN( ENT(pevAttacker), CHAN_STATIC, "misc/hitmarker.wav", 1.0, ATTN_NONE, 0, PITCH_NORM );
+				CBasePlayer *pPlayer = (CBasePlayer *)CBaseEntity::Instance( pevAttacker );
+				if ( !pPlayer || !pPlayer->m_pActiveItem || !FClassnameIs( pPlayer->m_pActiveItem->pev, "weapon_357" ) )
+				{
+					EMIT_SOUND_DYN( ENT(pevAttacker), CHAN_STATIC, "misc/hitmarker.wav", 1.0, ATTN_NONE, 0, PITCH_NORM );
+				}
 			}
 		}
 
