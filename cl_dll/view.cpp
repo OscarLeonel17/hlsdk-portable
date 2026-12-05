@@ -845,9 +845,9 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 	float flZoomSpeed = cl_ironsight_speed ? cl_ironsight_speed->value : 10.0f;
 	g_flCurrentFOV += ( flTargetFOV - g_flCurrentFOV ) * Q_min( pparams->frametime * flZoomSpeed, 1.0f );
 
-	if ( pparams->fov >= 70.0f || pparams->fov <= 0.0f )
+	if ( gHUD.m_iFOV == 0 || gHUD.m_iFOV >= 70 )
 	{
-		pparams->fov = g_flCurrentFOV;
+		gHUD.m_iFOV = (int)( g_flCurrentFOV + 0.5f );
 	}
 
 	lasttime = pparams->time;
