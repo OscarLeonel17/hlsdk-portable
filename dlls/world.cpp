@@ -521,6 +521,8 @@ void CWorld::Precache( void )
 	PRECACHE_SOUND( "weapons/ric3.wav" );
 	PRECACHE_SOUND( "weapons/ric4.wav" );
 	PRECACHE_SOUND( "weapons/ric5.wav" );
+    PRECACHE_SOUND("misc/hitmarker.wav");
+	PRECACHE_SOUND("misc/critical357.wav");
 
 	//
 	// Setup light animation tables. 'a' is total darkness, 'z' is maxbright.
