@@ -118,6 +118,30 @@ static bool g_bAiming = false;
 static bool g_bSprinting = false;
 static float g_flCurrentFOV = 100.0f;
 static float g_flAimBlend = 0.0f;
+static char g_szAimModel[128] = "";
+
+// Unico lugar donde cambia el estado de apuntado. Avisa al cfg mediante alias
+// (_mira_ui_on/_mira_ui_off para botones y sonidos, _mira_fov_in/_mira_fov_out para el zoom)
+// para que los botones tactiles nunca queden desincronizados.
+static void V_SetAiming( bool on, bool bFov )
+{
+	if ( g_bAiming == on )
+		return;
+
+	g_bAiming = on;
+	if ( on )
+	{
+		gEngfuncs.pfnClientCmd( "_mira_ui_on\n" );
+		if ( bFov )
+			gEngfuncs.pfnClientCmd( "_mira_fov_in\n" );
+	}
+	else
+	{
+		gEngfuncs.pfnClientCmd( "_mira_ui_off\n" );
+		if ( bFov )
+			gEngfuncs.pfnClientCmd( "_mira_fov_out\n" );
+	}
+}
 
 // Devuelve el nombre del viewmodel en minusculas (o false si aun no hay modelo)
 static bool V_GetViewModelNameLower( cl_entity_t *view, char *out, int outsize )
@@ -150,7 +174,7 @@ bool V_GetWeaponIronSightOffset( cl_entity_t *view, vec3_t &outOffset, vec3_t &o
 	if ( strstr( name, "crowbar" ) || strstr( name, "grenade" ) ||
 	     strstr( name, "satchel" ) || strstr( name, "tripmine" ) ||
 	     strstr( name, "squeak" )  || strstr( name, "egon" ) ||
-	     strstr( name, "gauss" )   || strstr( name, "hgun" ) ||
+	     strstr( name, "hgun" ) ||
 	     strstr( name, "rpg" ) )
 		return false;
 
@@ -177,6 +201,11 @@ bool V_GetWeaponIronSightOffset( cl_entity_t *view, vec3_t &outOffset, vec3_t &o
 		outOffset = vec3_t( -1.5f, -4.65f, 2.15f );
 		return true;
 	}
+	else if ( strstr( name, "gauss" ) ) // Gauss (valores iniciales: ajusta con cl_ironsight_x/y/z)
+	{
+		outOffset = vec3_t( -2.0f, -5.5f, 2.2f );
+		return true;
+	}
 	else if ( strstr( name, "crossbow" ) ) // Ballesta / Sniper
 	{
 		outOffset = vec3_t( -3.0f, -5.80f, 2.20f );
@@ -199,16 +228,27 @@ void Cmd_MiraToggle( void )
 	if ( !g_bAiming && !bCan )
 		return;
 
-	g_bAiming = !g_bAiming;
 	if ( g_bAiming )
 	{
-		if ( g_bSprinting )
-		{
-			g_bSprinting = false;
-			gEngfuncs.pfnClientCmd( "-supercorrer\n" );
-		}
-		gEngfuncs.pfnClientCmd( "speak touch/mira_on.wav\n" );
+		V_SetAiming( false, true );
+		return;
 	}
+
+	if ( g_bSprinting )
+	{
+		g_bSprinting = false;
+		gEngfuncs.pfnClientCmd( "-supercorrer\n" );
+	}
+
+	// Recuerda con que arma empezaste a apuntar (para salir de la mira si la cambias)
+	char szName[128];
+	if ( V_GetViewModelNameLower( view, szName, sizeof( szName ) ) )
+	{
+		strncpy( g_szAimModel, szName, sizeof( g_szAimModel ) - 1 );
+		g_szAimModel[sizeof( g_szAimModel ) - 1] = 0;
+	}
+
+	V_SetAiming( true, true );
 }
 
 // Comandos internos para sincronizar con +supercorrer y -supercorrer
@@ -217,7 +257,7 @@ void Cmd_SprintStart( void )
 	// Si estaba apuntando, cancela el apuntado para empezar a correr
 	if ( g_bAiming )
 	{
-		g_bAiming = false;
+		V_SetAiming( false, false );
 	}
 	g_bSprinting = true;
 }
@@ -525,7 +565,7 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 	// Si el jugador muere, desactiva el apuntado y el sprint
 	if ( pparams->health <= 0 )
 	{
-		g_bAiming = false;
+		V_SetAiming( false, true );
 		g_bSprinting = false;
 	}
 
@@ -549,7 +589,13 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 	else if ( g_bAiming )
 	{
 		// Cambio real a un arma sin mira (palanca, granada, etc.)
-		g_bAiming = false;
+		V_SetAiming( false, true );
+	}
+
+	// Si cambias de arma mientras apuntas, sal de la mira
+	if ( g_bAiming && bModelValid && strcmp( szVMName, g_szAimModel ) != 0 )
+	{
+		V_SetAiming( false, true );
 	}
 
 	float flZoomSpeed = cl_ironsight_speed ? cl_ironsight_speed->value : 10.0f;
