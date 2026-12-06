@@ -113,6 +113,7 @@ cvar_t *cl_ironsight_speed;
 cvar_t *cl_ironsight_x;
 cvar_t *cl_ironsight_y;
 cvar_t *cl_ironsight_z;
+cvar_t *cl_ironsight_keep;   // 1 = sigue apuntando al cambiar entre armas con mira
 
 static bool g_bAiming = false;
 static bool g_bSprinting = false;
@@ -180,35 +181,35 @@ bool V_GetWeaponIronSightOffset( cl_entity_t *view, vec3_t &outOffset, vec3_t &o
 
 	if ( strstr( name, "9mmar" ) ) // MP5
 	{
-		outOffset = vec3_t( -2.0f, -6.15f, 2.35f );
+		outOffset = vec3_t( 2.0f, -2.55f, 2.85f );
 		outAngles = vec3_t( 0.0f, 0.2f, 0.0f );
 		return true;
 	}
 	else if ( strstr( name, "9mmhandgun" ) ) // Glock
 	{
-		outOffset = vec3_t( -1.5f, -4.55f, 2.55f );
+		outOffset = vec3_t( 1.5f, -4.05f, 5.65f );
 		outAngles = vec3_t( 0.2f, -0.1f, 0.0f );
 		return true;
 	}
 	else if ( strstr( name, "shotgun" ) ) // Escopeta
 	{
-		outOffset = vec3_t( -2.0f, -6.40f, 2.85f );
+		outOffset = vec3_t( 2.0f, -5.2f, 4.85f );
 		outAngles = vec3_t( 0.3f, 0.0f, 0.0f );
 		return true;
 	}
 	else if ( strstr( name, "357" ) ) // Revolver
 	{
-		outOffset = vec3_t( -1.5f, -4.65f, 2.15f );
+		outOffset = vec3_t( 2.5f, -6.15f, 4.65f );
 		return true;
 	}
-	else if ( strstr( name, "gauss" ) ) // Gauss (valores iniciales: ajusta con cl_ironsight_x/y/z)
+	else if ( strstr( name, "gauss" ) ) // Gauss
 	{
-		outOffset = vec3_t( -2.0f, -5.5f, 2.2f );
+		outOffset = vec3_t( 0.0f, -3.5f, 2.7f );
 		return true;
 	}
 	else if ( strstr( name, "crossbow" ) ) // Ballesta / Sniper
 	{
-		outOffset = vec3_t( -3.0f, -5.80f, 2.20f );
+		outOffset = vec3_t( 0.0f, -8.3f, 5.2f );
 		return true;
 	}
 
@@ -359,6 +360,9 @@ void V_CalcViewModelLag( struct ref_params_s *pparams, vec3_t &origin, vec3_t &a
 	float flLagScale = cl_weapon_lag ? cl_weapon_lag->value : 1.0f;
 	if ( flLagScale <= 0.0f )
 		return;
+
+	// Al apuntar, el retraso baja suavemente a 0.1 (como lo ajustaste)
+	flLagScale += ( 0.1f - flLagScale ) * g_flAimBlend;
 
 	static vec3_t m_vecLastFacing;
 	vec3_t forward, right, up;
@@ -575,6 +579,20 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 	bool bModelValid = V_GetViewModelNameLower( view, szVMName, sizeof( szVMName ) );
 	bool bCanAim = V_GetWeaponIronSightOffset( view, vecAimOffset, vecAimAngles );
 
+	// Muestra el boton de mira solo con armas que tienen mira (lo hacen los alias del cfg)
+	if ( bModelValid )
+	{
+		static int s_iLastCanAim = -1;
+		static float s_flNextBtnSync = 0.0f;
+		int iCan = bCanAim ? 1 : 0;
+		if ( iCan != s_iLastCanAim || pparams->time > s_flNextBtnSync || pparams->time < s_flNextBtnSync - 5.0f )
+		{
+			s_iLastCanAim = iCan;
+			s_flNextBtnSync = pparams->time + 2.0f;
+			gEngfuncs.pfnClientCmd( iCan ? "_mira_btn_show\n" : "_mira_btn_hide\n" );
+		}
+	}
+
 	if ( bCanAim )
 	{
 		vecLastAimOffset = vecAimOffset;
@@ -595,7 +613,16 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 	// Si cambias de arma mientras apuntas, sal de la mira
 	if ( g_bAiming && bModelValid && strcmp( szVMName, g_szAimModel ) != 0 )
 	{
-		V_SetAiming( false, true );
+		if ( cl_ironsight_keep && cl_ironsight_keep->value > 0.0f )
+		{
+			// Sigue apuntando con la nueva arma (si no tiene mira, ya se cancelo arriba)
+			strncpy( g_szAimModel, szVMName, sizeof( g_szAimModel ) - 1 );
+			g_szAimModel[sizeof( g_szAimModel ) - 1] = 0;
+		}
+		else
+		{
+			V_SetAiming( false, true );
+		}
 	}
 
 	float flZoomSpeed = cl_ironsight_speed ? cl_ironsight_speed->value : 10.0f;
@@ -1730,6 +1757,7 @@ void V_Init( void )
 	cl_ironsight_x     = gEngfuncs.pfnRegisterVariable( "cl_ironsight_x", "0.0", 0 );
 	cl_ironsight_y     = gEngfuncs.pfnRegisterVariable( "cl_ironsight_y", "0.0", 0 );
 	cl_ironsight_z     = gEngfuncs.pfnRegisterVariable( "cl_ironsight_z", "0.0", 0 );
+	cl_ironsight_keep  = gEngfuncs.pfnRegisterVariable( "cl_ironsight_keep", "1", FCVAR_ARCHIVE );
 
 	gEngfuncs.pfnAddCommand( "_mira_toggle", Cmd_MiraToggle );
 	gEngfuncs.pfnAddCommand( "_sprint_on", Cmd_SprintStart );
