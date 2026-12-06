@@ -1685,7 +1685,7 @@ void V_Init( void )
 	cl_ironsight_y     = gEngfuncs.pfnRegisterVariable( "cl_ironsight_y", "0.0", 0 );
 	cl_ironsight_z     = gEngfuncs.pfnRegisterVariable( "cl_ironsight_z", "0.0", 0 );
 
-	gEngfuncs.pfnAddCommand( "mira_toggle", Cmd_MiraToggle );
+	gEngfuncs.pfnAddCommand( "_mira_toggle", Cmd_MiraToggle );
 	gEngfuncs.pfnAddCommand( "_sprint_on", Cmd_SprintStart );
 	gEngfuncs.pfnAddCommand( "_sprint_off", Cmd_SprintStop );
 }
