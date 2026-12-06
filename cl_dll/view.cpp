@@ -937,7 +937,6 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 	if ( gHUD.m_iFOV == 0 || gHUD.m_iFOV >= 70 )
 	{
 		gHUD.m_iFOV = (int)( g_flCurrentFOV + 0.5f );
-		pparams->fov = g_flCurrentFOV;
 	}
 
 	lasttime = pparams->time;
