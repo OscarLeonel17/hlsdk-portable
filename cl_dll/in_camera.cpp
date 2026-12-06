@@ -664,7 +664,29 @@ int DLLEXPORT CL_IsThirdPerson( void )
 	return ( cam_thirdperson ? 1 : 0 ) || ( g_iUser1 && ( g_iUser2 == gEngfuncs.GetLocalPlayer()->index ) );
 }
 
+// Definidos en view.cpp: camara sobre el hombro al usar armas en tercera persona
+extern float g_flTPAimBlend;
+extern float g_flTPAimDist;
+
 void DLLEXPORT CL_CameraOffset( float *ofs )
 {
 	VectorCopy( cam_ofs, ofs );
+
+	if( g_flTPAimBlend > 0.0f )
+	{
+		vec3_t va;
+		gEngfuncs.GetViewAngles( (float *)va );
+
+		// Pasa suavemente a mirar detras del jugador (mismo pitch/yaw que su punteria)
+		for( int a = 0; a < 2; a++ )
+		{
+			float d = va[a] - ofs[a];
+			while( d > 180.0f ) d -= 360.0f;
+			while( d < -180.0f ) d += 360.0f;
+			ofs[a] += d * g_flTPAimBlend;
+		}
+
+		// y a la distancia mas cercana del modo apuntar
+		ofs[2] += ( g_flTPAimDist - ofs[2] ) * g_flTPAimBlend;
+	}
 }
