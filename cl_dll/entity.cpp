@@ -33,6 +33,9 @@ int g_iAlive = 1;
 
 static cl_entity_t g_PlayerFP;
 static cvar_t *cl_firstperson_body = NULL;
+// 1 = rechaza al jugador real en HUD_AddEntity (comportamiento anterior). Por defecto 0:
+// rechazarlo hace que el motor descarte tambien sus efectos (p.ej. la linterna).
+static cvar_t *cl_firstperson_body_hide = NULL;
 
 static int FindSequenceByName( struct model_s *mod, const char *name )
 {
@@ -67,10 +70,21 @@ static void UpdateFirstPersonBody( void )
 	cl_entity_t *player = gEngfuncs.GetLocalPlayer();
 	if( !player )
 		return;
+	if( !cl_firstperson_body_hide )
+		cl_firstperson_body_hide = gEngfuncs.pfnRegisterVariable( "cl_firstperson_body_hide", "0", FCVAR_ARCHIVE );
+
 	int modelindex = 0;
 	struct model_s *mod = gEngfuncs.CL_LoadModel( "models/player_legs.mdl", &modelindex );
 	if( !mod || modelindex <= 0 )
+	{
+		static bool s_bFailReported = false;
+		if( !s_bFailReported )
+		{
+			s_bFailReported = true;
+			gEngfuncs.Con_Printf( "[legs] NO se pudo cargar models/player_legs.mdl (mod=%d index=%d)\n", mod ? 1 : 0, modelindex );
+		}
 		return;
+	}
 
 	g_PlayerFP = *player;
 	g_PlayerFP.player = 0;
@@ -79,6 +93,11 @@ static void UpdateFirstPersonBody( void )
 	g_PlayerFP.curstate.modelindex = modelindex;
 	g_PlayerFP.curstate.weaponmodel = 0;
 	g_PlayerFP.curstate.body = 0;
+	// No heredar efectos del jugador (linterna, flashes) ni su transparencia
+	g_PlayerFP.curstate.effects = 0;
+	g_PlayerFP.curstate.rendermode = kRenderNormal;
+	g_PlayerFP.curstate.renderamt = 255;
+	g_PlayerFP.curstate.renderfx = kRenderFxNone;
 	g_PlayerFP.angles[0] = 0.0f;
 	g_PlayerFP.angles[2] = 0.0f;
 	g_PlayerFP.curstate.angles[0] = 0.0f;
@@ -91,6 +110,22 @@ static void UpdateFirstPersonBody( void )
 
 	int seqRun2 = FindSequenceByName( mod, "run2" );
 	int seqRun1 = FindSequenceByName( mod, "run1" );
+	int seqIdle = FindSequenceByName( mod, "idle1" );
+	if( seqIdle < 0 )
+		seqIdle = 0;
+
+	// Secuencia por defecto valida para el modelo de piernas (no la del modelo del jugador)
+	g_PlayerFP.curstate.sequence = seqIdle;
+	g_PlayerFP.curstate.gaitsequence = seqIdle;
+
+	static bool s_bInfoReported = false;
+	if( !s_bInfoReported )
+	{
+		s_bInfoReported = true;
+		studiohdr_t *phdr = (studiohdr_t *)IEngineStudio.Mod_Extradata( mod );
+		gEngfuncs.Con_Printf( "[legs] OK modelo cargado: index=%d numseq=%d idle=%d run1=%d run2=%d\n",
+			modelindex, phdr ? phdr->numseq : -1, seqIdle, seqRun1, seqRun2 );
+	}
 
 	if( speed2D > 320.0f && seqRun2 >= 0 )
 	{
@@ -154,7 +189,12 @@ int DLLEXPORT HUD_AddEntity( int type, struct cl_entity_s *ent, const char *mode
 	}
 
 	// Ocultar el modelo real del jugador (y su p_model) en primera persona cuando player_legs esta activo
-	if( cl_firstperson_body && cl_firstperson_body->value > 0.0f && g_iAlive && !g_iUser1 && !CL_IsThirdPerson() )
+	if( !cl_firstperson_body_hide )
+		cl_firstperson_body_hide = gEngfuncs.pfnRegisterVariable( "cl_firstperson_body_hide", "0", FCVAR_ARCHIVE );
+
+	if( cl_firstperson_body && cl_firstperson_body->value > 0.0f &&
+		cl_firstperson_body_hide && cl_firstperson_body_hide->value > 0.0f &&
+		g_iAlive && !g_iUser1 && !CL_IsThirdPerson() )
 	{
 		cl_entity_t *player = gEngfuncs.GetLocalPlayer();
 		if( player && ent == player )
