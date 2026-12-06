@@ -27,6 +27,17 @@
 
 LINK_ENTITY_TO_CLASS( weapon_crowbar, CCrowbar )
 
+// Servidor Y cliente (prediccion) deben decidir lo mismo. Antes solo el servidor miraba
+// si era multijugador, y el cliente predecia el ataque secundario (animacion "de la nada").
+static inline bool CrowbarNoSecondary( void )
+{
+#if CLIENT_DLL
+	return bIsMultiplayer();
+#else
+	return g_pGameRules->IsMultiplayer() != 0;
+#endif
+}
+
 enum crowbar_e
 {
 	CROWBAR_IDLE = 0,
@@ -359,10 +370,8 @@ int CCrowbar::Swing( int fFirst )
 
 void CCrowbar::SecondaryAttack( void )
 {
-#if !CLIENT_DLL
-	if ( g_pGameRules->IsMultiplayer() )
+	if ( CrowbarNoSecondary() )
 		return;
-#endif
 
 	if ( m_flChargeStart == 0 )
 	{
@@ -385,10 +394,8 @@ void CCrowbar::WeaponIdle( void )
 		float flChargeTime = gpGlobals->time - m_flChargeStart;
 		m_flChargeStart = 0;
 
-#if !CLIENT_DLL
-		if ( g_pGameRules->IsMultiplayer() )
+		if ( CrowbarNoSecondary() )
 			return;
-#endif
 
 		// Tiempo minimo de carga: 1.0 segundo para coincidir con el audio
 		if ( flChargeTime >= 1.0f )
@@ -400,18 +407,18 @@ void CCrowbar::WeaponIdle( void )
 			TraceResult tr;
 			UTIL_TraceLine( vecSrc, vecEnd, dont_ignore_monsters, ENT(m_pPlayer->pev), &tr );
 
+			if ( tr.flFraction >= 1.0f )
+			{
+				UTIL_TraceHull( vecSrc, vecEnd, dont_ignore_monsters, head_hull, ENT(m_pPlayer->pev), &tr );
 #if !CLIENT_DLL
-				if ( tr.flFraction >= 1.0f )
+				if ( tr.flFraction < 1.0f )
 				{
-					UTIL_TraceHull( vecSrc, vecEnd, dont_ignore_monsters, head_hull, ENT(m_pPlayer->pev), &tr );
-					if ( tr.flFraction < 1.0f )
-					{
-						CBaseEntity *pHit = CBaseEntity::Instance( tr.pHit );
-						if ( !pHit || pHit->IsBSPModel() )
-							FindHullIntersection( vecSrc, tr, VEC_DUCK_HULL_MIN, VEC_DUCK_HULL_MAX, m_pPlayer->edict() );
-					}
+					CBaseEntity *pHit = CBaseEntity::Instance( tr.pHit );
+					if ( !pHit || pHit->IsBSPModel() )
+						FindHullIntersection( vecSrc, tr, VEC_DUCK_HULL_MIN, VEC_DUCK_HULL_MAX, m_pPlayer->edict() );
 				}
 #endif
+			}
 
 			if ( tr.flFraction < 1.0f )
 			{
