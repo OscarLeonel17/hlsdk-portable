@@ -113,12 +113,22 @@ cvar_t *cl_ironsight_speed;
 cvar_t *cl_ironsight_x;
 cvar_t *cl_ironsight_y;
 cvar_t *cl_ironsight_z;
+cvar_t *cl_tpaim;            // 1 = camara sobre el hombro (estilo GTA V) en tercera persona con armas
+cvar_t *cl_tpaim_dist;       // distancia de la camara al apuntar (def: 55)
+cvar_t *cl_tpaim_x;          // desplazamiento lateral (derecha +, izquierda -) (def: 18)
+cvar_t *cl_tpaim_z;          // altura extra de la camara (def: 4)
+cvar_t *cl_ironsight_calm;   // fraccion de roll/tilt de camara que queda al apuntar (0 = nada, 1 = todo)
 cvar_t *cl_ironsight_keep;   // 1 = sigue apuntando al cambiar entre armas con mira
 
 static bool g_bAiming = false;
 static bool g_bSprinting = false;
 static float g_flCurrentFOV = 100.0f;
 static float g_flAimBlend = 0.0f;
+
+// Camara sobre el hombro: lo lee in_camera.cpp (CL_CameraOffset)
+float g_flTPAimBlend = 0.0f;
+float g_flTPAimDist  = 55.0f;
+static bool g_bTPAimOn = false;
 static char g_szAimModel[128] = "";
 
 // Unico lugar donde cambia el estado de apuntado. Avisa al cfg mediante alias
@@ -187,7 +197,7 @@ bool V_GetWeaponIronSightOffset( cl_entity_t *view, vec3_t &outOffset, vec3_t &o
 	}
 	else if ( strstr( name, "9mmhandgun" ) ) // Glock
 	{
-		outOffset = vec3_t( 1.5f, -4.05f, 5.65f );
+		outOffset = vec3_t( 1.5f, -4.35f, 5.65f );
 		outAngles = vec3_t( 0.2f, -0.1f, 0.0f );
 		return true;
 	}
@@ -471,6 +481,15 @@ void V_AddIdle( struct ref_params_s *pparams )
 	pparams->viewangles[YAW] += v_idlescale * sin( pparams->time * v_iyaw_cycle.value ) * v_iyaw_level.value;
 }
 
+// 1.0 normal; baja hacia cl_ironsight_calm mientras apuntas (mas precision)
+static float V_AimCalmScale( void )
+{
+	float k = cl_ironsight_calm ? cl_ironsight_calm->value : 0.2f;
+	if ( k < 0.0f ) k = 0.0f;
+	if ( k > 1.0f ) k = 1.0f;
+	return 1.0f - ( 1.0f - k ) * g_flAimBlend;
+}
+
 void V_CalcViewRoll( struct ref_params_s *pparams )
 {
 	float side;
@@ -482,7 +501,7 @@ void V_CalcViewRoll( struct ref_params_s *pparams )
 
 	side = V_CalcRoll( viewentity->angles, pparams->simvel, pparams->movevars->rollangle, pparams->movevars->rollspeed );
 
-	pparams->viewangles[ROLL] += side;
+	pparams->viewangles[ROLL] += side * V_AimCalmScale();
 
 	if( pparams->health <= 0 && ( pparams->viewheight[2] != 0 ) )
 	{
@@ -718,7 +737,7 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 	AngleVectors( angles, pparams->forward, pparams->right, pparams->up );
 
 	// === MEJORA SUTIL DE CAMARA DEL JUGADOR AL MOVERSE / STRAFE ===
-	float flCamTilt = cl_cam_tilt ? cl_cam_tilt->value : 1.0f;
+	float flCamTilt = ( cl_cam_tilt ? cl_cam_tilt->value : 1.0f ) * V_AimCalmScale();
 	if ( flCamTilt > 0.0f && pparams->health > 0 )
 	{
 		static float flCamSideTilt = 0.0f;
@@ -749,6 +768,34 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 	{
 		vec3_t ofs;
 
+		// === CAMARA SOBRE EL HOMBRO (estilo GTA V) al tener un arma de fuego ===
+		static bool s_bTPGun = false;
+		if ( bModelValid )
+		{
+			// Palanca, granadas, satchel, tripmine y snarks: camara normal
+			s_bTPGun = !( strstr( szVMName, "crowbar" ) || strstr( szVMName, "grenade" ) ||
+			              strstr( szVMName, "satchel" ) || strstr( szVMName, "tripmine" ) ||
+			              strstr( szVMName, "squeak" ) );
+		}
+		bool bTPWant = ( cl_tpaim && cl_tpaim->value > 0.0f && pparams->health > 0 && s_bTPGun );
+
+		if ( bTPWant != g_bTPAimOn )
+		{
+			g_bTPAimOn = bTPWant;
+			if ( bTPWant )
+				gEngfuncs.pfnClientCmd( "_tpaim_on\n" );
+			else if ( gEngfuncs.pfnGetCvarFloat( "cam_idealdist" ) > 87.0f )
+				gEngfuncs.pfnClientCmd( "_tpaim_off_far\n" );
+			else
+				gEngfuncs.pfnClientCmd( "_tpaim_off\n" );
+		}
+
+		g_flTPAimDist = cl_tpaim_dist ? cl_tpaim_dist->value : 55.0f;
+		float flTPTarget = bTPWant ? 1.0f : 0.0f;
+		g_flTPAimBlend += ( flTPTarget - g_flTPAimBlend ) * Q_min( pparams->frametime * 7.0f, 1.0f );
+		if ( fabs( g_flTPAimBlend - flTPTarget ) < 0.002f )
+			g_flTPAimBlend = flTPTarget;
+
 		ofs[0] = ofs[1] = ofs[2] = 0.0f;
 
 		CL_CameraOffset( (float *)&ofs );
@@ -758,10 +805,19 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 
 		AngleVectors( camAngles, camForward, camRight, camUp );
 
+		float flTPSide = ( cl_tpaim_x ? cl_tpaim_x->value : 18.0f ) * g_flTPAimBlend;
+		float flTPUp   = ( cl_tpaim_z ? cl_tpaim_z->value : 4.0f ) * g_flTPAimBlend;
+
 		for( i = 0; i < 3; i++ )
 		{
-			pparams->vieworg[i] += -ofs[2] * camForward[i];
+			pparams->vieworg[i] += -ofs[2] * camForward[i] + camRight[i] * flTPSide + camUp[i] * flTPUp;
 		}
+	}
+	else
+	{
+		// Fuera de tercera persona: reinicia la camara sobre el hombro
+		g_flTPAimBlend = 0.0f;
+		g_bTPAimOn = false;
 	}
 
 	if( pparams->health <= 0 )
@@ -1758,6 +1814,11 @@ void V_Init( void )
 	cl_ironsight_y     = gEngfuncs.pfnRegisterVariable( "cl_ironsight_y", "0.0", 0 );
 	cl_ironsight_z     = gEngfuncs.pfnRegisterVariable( "cl_ironsight_z", "0.0", 0 );
 	cl_ironsight_keep  = gEngfuncs.pfnRegisterVariable( "cl_ironsight_keep", "1", FCVAR_ARCHIVE );
+	cl_ironsight_calm  = gEngfuncs.pfnRegisterVariable( "cl_ironsight_calm", "0.2", FCVAR_ARCHIVE );
+	cl_tpaim           = gEngfuncs.pfnRegisterVariable( "cl_tpaim", "1", FCVAR_ARCHIVE );
+	cl_tpaim_dist      = gEngfuncs.pfnRegisterVariable( "cl_tpaim_dist", "55", FCVAR_ARCHIVE );
+	cl_tpaim_x         = gEngfuncs.pfnRegisterVariable( "cl_tpaim_x", "18", FCVAR_ARCHIVE );
+	cl_tpaim_z         = gEngfuncs.pfnRegisterVariable( "cl_tpaim_z", "4", FCVAR_ARCHIVE );
 
 	gEngfuncs.pfnAddCommand( "_mira_toggle", Cmd_MiraToggle );
 	gEngfuncs.pfnAddCommand( "_sprint_on", Cmd_SprintStart );
