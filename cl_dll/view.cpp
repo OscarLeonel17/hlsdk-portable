@@ -119,15 +119,32 @@ static bool g_bSprinting = false;
 static float g_flCurrentFOV = 100.0f;
 static float g_flAimBlend = 0.0f;
 
+// Devuelve el nombre del viewmodel en minusculas (o false si aun no hay modelo)
+static bool V_GetViewModelNameLower( cl_entity_t *view, char *out, int outsize )
+{
+	if ( !view || !view->model || !view->model->name[0] )
+		return false;
+
+	int i = 0;
+	for ( ; view->model->name[i] && i < outsize - 1; i++ )
+	{
+		char c = view->model->name[i];
+		if ( c >= 'A' && c <= 'Z' )
+			c += 'a' - 'A';
+		out[i] = c;
+	}
+	out[i] = 0;
+	return true;
+}
+
 bool V_GetWeaponIronSightOffset( cl_entity_t *view, vec3_t &outOffset, vec3_t &outAngles )
 {
 	outOffset = vec3_t( 0, 0, 0 );
 	outAngles = vec3_t( 0, 0, 0 );
 
-	if ( !view || !view->model || !view->model->name )
+	char name[128];
+	if ( !V_GetViewModelNameLower( view, name, sizeof( name ) ) )
 		return false;
-
-	const char *name = view->model->name;
 
 	// Ignora palanca, granadas y armas sin mira
 	if ( strstr( name, "crowbar" ) || strstr( name, "grenade" ) ||
@@ -137,7 +154,7 @@ bool V_GetWeaponIronSightOffset( cl_entity_t *view, vec3_t &outOffset, vec3_t &o
 	     strstr( name, "rpg" ) )
 		return false;
 
-	if ( strstr( name, "9mmAR" ) ) // MP5
+	if ( strstr( name, "9mmar" ) ) // MP5
 	{
 		outOffset = vec3_t( -2.0f, -6.15f, 2.35f );
 		outAngles = vec3_t( 0.0f, 0.2f, 0.0f );
@@ -173,8 +190,13 @@ void Cmd_MiraToggle( void )
 {
 	cl_entity_t *view = gEngfuncs.GetViewModel();
 	vec3_t dummyOff, dummyAng;
+	bool bCan = V_GetWeaponIronSightOffset( view, dummyOff, dummyAng );
 
-	if ( !g_bAiming && !V_GetWeaponIronSightOffset( view, dummyOff, dummyAng ) )
+	// DIAGNOSTICO: mira la consola al pulsar el boton de mira
+	gEngfuncs.Con_Printf( "[mira] viewmodel='%s' puede_apuntar=%d apuntando_antes=%d\n",
+		( view && view->model ) ? view->model->name : "(NULL)", bCan ? 1 : 0, g_bAiming ? 1 : 0 );
+
+	if ( !g_bAiming && !bCan )
 		return;
 
 	g_bAiming = !g_bAiming;
@@ -508,9 +530,25 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 	}
 
 	vec3_t vecAimOffset, vecAimAngles;
+	static vec3_t vecLastAimOffset( 0, 0, 0 ), vecLastAimAngles( 0, 0, 0 );
+	char szVMName[128];
+	bool bModelValid = V_GetViewModelNameLower( view, szVMName, sizeof( szVMName ) );
 	bool bCanAim = V_GetWeaponIronSightOffset( view, vecAimOffset, vecAimAngles );
-	if ( g_bAiming && !bCanAim )
+
+	if ( bCanAim )
 	{
+		vecLastAimOffset = vecAimOffset;
+		vecLastAimAngles = vecAimAngles;
+	}
+	else if ( g_bAiming && !bModelValid )
+	{
+		// El modelo no esta disponible en este frame: conserva la mira, no la canceles
+		vecAimOffset = vecLastAimOffset;
+		vecAimAngles = vecLastAimAngles;
+	}
+	else if ( g_bAiming )
+	{
+		// Cambio real a un arma sin mira (palanca, granada, etc.)
 		g_bAiming = false;
 	}
 
