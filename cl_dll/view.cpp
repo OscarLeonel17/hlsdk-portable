@@ -106,21 +106,80 @@ cvar_t *cl_weapon_walkbob;  // Vaiven en arco al caminar/correr estilo BF3/GMod 
 cvar_t *cl_cam_tilt;        // Movimiento sutil de camara del jugador al caminar/strafe (def: 1.0)
 
 // === SISTEMA DE APUNTADO (IRON SIGHT) Y SUPERCORRER ===
-cvar_t *cl_ironsight_fov;    // FOV al apuntar (def: 85)
-cvar_t *cl_sprint_fov;       // FOV al correr (def: 104)
-cvar_t *cl_ironsight_speed;  // Velocidad de transicion suave (def: 10.0)
+// === SISTEMA DE APUNTADO (IRON SIGHT) Y SUPERCORRER ===
+cvar_t *cl_ironsight_fov;
+cvar_t *cl_sprint_fov;
+cvar_t *cl_ironsight_speed;
+cvar_t *cl_ironsight_x;
+cvar_t *cl_ironsight_y;
+cvar_t *cl_ironsight_z;
 
 static bool g_bAiming = false;
 static bool g_bSprinting = false;
 static float g_flCurrentFOV = 100.0f;
+static float g_flAimBlend = 0.0f;
 
-// Comando de 2 toques para el boton de apuntar: "mira_toggle"
+bool V_GetWeaponIronSightOffset( cl_entity_t *view, vec3_t &outOffset, vec3_t &outAngles )
+{
+	outOffset = vec3_t( 0, 0, 0 );
+	outAngles = vec3_t( 0, 0, 0 );
+
+	if ( !view || !view->model || !view->model->name )
+		return false;
+
+	const char *name = view->model->name;
+
+	// Ignora palanca, granadas y armas sin mira
+	if ( strstr( name, "crowbar" ) || strstr( name, "grenade" ) ||
+	     strstr( name, "satchel" ) || strstr( name, "tripmine" ) ||
+	     strstr( name, "squeak" )  || strstr( name, "egon" ) ||
+	     strstr( name, "gauss" )   || strstr( name, "hgun" ) ||
+	     strstr( name, "rpg" ) )
+		return false;
+
+	if ( strstr( name, "9mmAR" ) ) // MP5
+	{
+		outOffset = vec3_t( -2.0f, -6.15f, 2.35f );
+		outAngles = vec3_t( 0.0f, 0.2f, 0.0f );
+		return true;
+	}
+	else if ( strstr( name, "9mmhandgun" ) ) // Glock
+	{
+		outOffset = vec3_t( -1.5f, -4.55f, 2.55f );
+		outAngles = vec3_t( 0.2f, -0.1f, 0.0f );
+		return true;
+	}
+	else if ( strstr( name, "shotgun" ) ) // Escopeta
+	{
+		outOffset = vec3_t( -2.0f, -6.40f, 2.85f );
+		outAngles = vec3_t( 0.3f, 0.0f, 0.0f );
+		return true;
+	}
+	else if ( strstr( name, "357" ) ) // Revolver
+	{
+		outOffset = vec3_t( -1.5f, -4.65f, 2.15f );
+		return true;
+	}
+	else if ( strstr( name, "crossbow" ) ) // Ballesta / Sniper
+	{
+		outOffset = vec3_t( -3.0f, -5.80f, 2.20f );
+		return true;
+	}
+
+	return false;
+}
+
 void Cmd_MiraToggle( void )
 {
+	cl_entity_t *view = gEngfuncs.GetViewModel();
+	vec3_t dummyOff, dummyAng;
+
+	if ( !g_bAiming && !V_GetWeaponIronSightOffset( view, dummyOff, dummyAng ) )
+		return;
+
 	g_bAiming = !g_bAiming;
 	if ( g_bAiming )
 	{
-		// Si estaba corriendo con +supercorrer, corta el sprint (estilo BF3)
 		if ( g_bSprinting )
 		{
 			g_bSprinting = false;
@@ -448,6 +507,17 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 		g_bSprinting = false;
 	}
 
+	vec3_t vecAimOffset, vecAimAngles;
+	bool bCanAim = V_GetWeaponIronSightOffset( view, vecAimOffset, vecAimAngles );
+	if ( g_bAiming && !bCanAim )
+	{
+		g_bAiming = false;
+	}
+
+	float flZoomSpeed = cl_ironsight_speed ? cl_ironsight_speed->value : 10.0f;
+	float flTargetAimBlend = g_bAiming ? 1.0f : 0.0f;
+	g_flAimBlend += ( flTargetAimBlend - g_flAimBlend ) * Q_min( pparams->frametime * flZoomSpeed, 1.0f );
+
 	bob = V_CalcBob( pparams );
 
 	VectorCopy( pparams->simorg, pparams->vieworg );
@@ -677,7 +747,21 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 		view->angles[YAW]   -= flSwingX * 0.8f * flBobBlend * flWalkBobScale;
 		view->angles[PITCH] += flSwingY * 0.9f * flBobBlend * flWalkBobScale;
 	}
+	// === DESPLAZAMIENTO VISUAL DE IRON SIGHT AL CENTRO ===
+	if ( g_flAimBlend > 0.001f )
+	{
+		float flExtraX = cl_ironsight_x ? cl_ironsight_x->value : 0.0f;
+		float flExtraY = cl_ironsight_y ? cl_ironsight_y->value : 0.0f;
+		float flExtraZ = cl_ironsight_z ? cl_ironsight_z->value : 0.0f;
 
+		VectorMA( view->origin, ( vecAimOffset[0] + flExtraY ) * g_flAimBlend, pparams->forward, view->origin );
+		VectorMA( view->origin, ( vecAimOffset[1] + flExtraX ) * g_flAimBlend, pparams->right, view->origin );
+		VectorMA( view->origin, ( vecAimOffset[2] + flExtraZ ) * g_flAimBlend, pparams->up, view->origin );
+
+		view->angles[PITCH] += vecAimAngles[PITCH] * g_flAimBlend;
+		view->angles[YAW]   += vecAimAngles[YAW] * g_flAimBlend;
+		view->angles[ROLL]  += vecAimAngles[ROLL] * g_flAimBlend;
+	}
 	VectorAdd( pparams->viewangles, pparams->punchangle, pparams->viewangles );
 	VectorAdd( pparams->viewangles, (float *)&g_ev_punchangle, pparams->viewangles );
 
@@ -815,26 +899,32 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 	}
 
 	// === FORZAR POSE BASE (SEQUENCE 0) AL APUNTAR PARA EVITAR ANIMACIONES DE MANOSEO ===
-	if ( g_bAiming && view && view->model )
+	// === CONGELAR IDLE AL APUNTAR (PERMITE RECARGA Y DISPARO) ===
+	if ( view && view->model )
 	{
-		if ( view->curstate.sequence != 0 )
+		bool bIsIdleSeq = false;
+		studiohdr_t *pstudiohdr = (studiohdr_t *)IEngineStudio.Mod_Extradata( view->model );
+		if ( pstudiohdr && view->curstate.sequence < pstudiohdr->numseq )
 		{
-			studiohdr_t *pstudiohdr = (studiohdr_t *)IEngineStudio.Mod_Extradata( view->model );
-			if ( pstudiohdr && view->curstate.sequence < pstudiohdr->numseq )
-			{
-				mstudioseqdesc_t *pseqdesc = (mstudioseqdesc_t *)((byte *)pstudiohdr + pstudiohdr->seqindex) + view->curstate.sequence;
-				if ( strstr( pseqdesc->label, "idle" ) || strstr( pseqdesc->label, "fidget" ) )
-				{
-					gEngfuncs.pfnWeaponAnim( 0, view->curstate.body );
-				}
-			}
+			mstudioseqdesc_t *pseqdesc = (mstudioseqdesc_t *)((byte *)pstudiohdr + pstudiohdr->seqindex) + view->curstate.sequence;
+			if ( strstr( pseqdesc->label, "idle" ) || strstr( pseqdesc->label, "fidget" ) || strstr( pseqdesc->label, "deep" ) )
+				bIsIdleSeq = true;
 		}
+
+		if ( g_bAiming && bIsIdleSeq )
+			view->curstate.framerate = 0.0f;
+		else if ( view->curstate.framerate == 0.0f )
+			view->curstate.framerate = 1.0f;
 	}
 
-	// === TRANSICION SUAVE DE ZOOM (IRON SIGHT 85 / NORMAL 100 / SPRINT 104) ===
-	float flBaseFOV = gEngfuncs.pfnGetCvarFloat( "default_fov" );
-	if ( flBaseFOV <= 0.0f )
-		flBaseFOV = 100.0f;
+	// === TRANSICION SUAVE DE ZOOM (85 / 100 / 104) ===
+	static float flBaseFOV = 100.0f;
+	if ( gHUD.m_iFOV == 0 || gHUD.m_iFOV >= 95 )
+	{
+		float cvarFov = gEngfuncs.pfnGetCvarFloat( "default_fov" );
+		if ( cvarFov >= 70.0f )
+			flBaseFOV = cvarFov;
+	}
 
 	float flTargetFOV = flBaseFOV;
 	if ( g_bAiming )
@@ -842,19 +932,17 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 	else if ( g_bSprinting )
 		flTargetFOV = cl_sprint_fov ? cl_sprint_fov->value : 104.0f;
 
-	float flZoomSpeed = cl_ironsight_speed ? cl_ironsight_speed->value : 10.0f;
 	g_flCurrentFOV += ( flTargetFOV - g_flCurrentFOV ) * Q_min( pparams->frametime * flZoomSpeed, 1.0f );
 
 	if ( gHUD.m_iFOV == 0 || gHUD.m_iFOV >= 70 )
 	{
 		gHUD.m_iFOV = (int)( g_flCurrentFOV + 0.5f );
+		pparams->fov = g_flCurrentFOV;
 	}
 
 	lasttime = pparams->time;
-
 	v_origin = pparams->vieworg;
 }
-
 void V_SmoothInterpolateAngles( float * startAngle, float * endAngle, float * finalAngle, float degreesPerSec )
 {
 	float absd, frac, d, threshhold;
@@ -1556,6 +1644,9 @@ void V_Init( void )
 	cl_ironsight_fov   = gEngfuncs.pfnRegisterVariable( "cl_ironsight_fov", "85", FCVAR_ARCHIVE );
 	cl_sprint_fov      = gEngfuncs.pfnRegisterVariable( "cl_sprint_fov", "104", FCVAR_ARCHIVE );
 	cl_ironsight_speed = gEngfuncs.pfnRegisterVariable( "cl_ironsight_speed", "10.0", FCVAR_ARCHIVE );
+	cl_ironsight_x     = gEngfuncs.pfnRegisterVariable( "cl_ironsight_x", "0.0", 0 );
+	cl_ironsight_y     = gEngfuncs.pfnRegisterVariable( "cl_ironsight_y", "0.0", 0 );
+	cl_ironsight_z     = gEngfuncs.pfnRegisterVariable( "cl_ironsight_z", "0.0", 0 );
 
 	gEngfuncs.pfnAddCommand( "mira_toggle", Cmd_MiraToggle );
 	gEngfuncs.pfnAddCommand( "_sprint_on", Cmd_SprintStart );
