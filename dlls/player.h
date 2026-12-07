@@ -32,7 +32,7 @@
 #define PFLAG_ONTRAIN		( 1<<1 )
 #define PFLAG_ONBARNACLE	( 1<<2 )
 #define PFLAG_DUCKING		( 1<<3 )		// In the process of ducking, but totally squatted yet
-#define PFLAG_USING		( 1<<4 )		// Using a continuous entity
+#define PFLAG_USING	    	( 1<<4 )		// Using a continuous entity
 #define PFLAG_OBSERVER		( 1<<5 )		// player is locked in stationary cam mode. Spectators can move, observers can't.
 #define PFLAG_FLASHLIGHT	( 1<<6 )		// Linterna clientside estilo HL2 (sin EF_DIMLIGHT)
 
