@@ -30,6 +30,7 @@
 #include "soundent.h"
 #include "decals.h"
 #include "gamerules.h"
+#include "studio.h"
 
 extern CGraph WorldGraph;
 extern int gEvilImpulse101;
@@ -987,7 +988,7 @@ BOOL CBasePlayerWeapon::DefaultDeploy( const char *szViewModel, const char *szWe
 	m_pPlayer->pev->weaponmodel = MAKE_STRING( szWeaponModel );
 	strcpy( m_pPlayer->m_szAnimExtention, szAnimExt );
 	SendWeaponAnim( iAnim, skiplocal, body );
-	EMIT_SOUND( ENT( m_pPlayer->pev ), CHAN_ITEM, "common/equipar.wav", 1.0f, ATTN_NORM );
+	EMIT_SOUND( ENT( m_pPlayer->pev ), CHAN_AUTO, "common/equipar.wav", 1.0f, ATTN_NORM );
 
 	m_pPlayer->m_flNextAttack = UTIL_WeaponTimeBase() + 0.5f;
 	m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 1.0f;
@@ -1047,14 +1048,81 @@ int CBasePlayerWeapon::SecondaryAmmoIndex( void )
 	return -1;
 }
 
+// Comparacion de nombres sin distinguir mayusculas
+static int SeqLabelEquals( const char *a, const char *b )
+{
+	while( *a && *b )
+	{
+		char ca = *a, cb = *b;
+		if( ca >= 'A' && ca <= 'Z' ) ca += 'a' - 'A';
+		if( cb >= 'A' && cb <= 'Z' ) cb += 'a' - 'A';
+		if( ca != cb )
+			return 0;
+		a++;
+		b++;
+	}
+	return *a == *b;
+}
+
+// Busca una animacion por nombre dentro del modelo de VISTA (v_*.mdl) y la guarda en cache.
+// LookupSequence() normal mira el modelo w_ del arma, que no tiene "holster".
+static int LookupViewModelSequence( const char *szModel, const char *szLabel )
+{
+	struct seqcache_t { char model[64]; char label[16]; int seq; };
+	static seqcache_t cache[64];
+	static int nCache = 0;
+
+	for( int c = 0; c < nCache; c++ )
+	{
+		if( !strcmp( cache[c].model, szModel ) && !strcmp( cache[c].label, szLabel ) )
+			return cache[c].seq;
+	}
+
+	int seq = -1;
+	int length = 0;
+	byte *pFile = LOAD_FILE_FOR_ME( (char *)szModel, &length );
+	if( pFile )
+	{
+		if( length > (int)sizeof( studiohdr_t ) )
+		{
+			studiohdr_t *phdr = (studiohdr_t *)pFile;
+			if( phdr->numseq > 0 && phdr->seqindex > 0 &&
+				phdr->seqindex + phdr->numseq * (int)sizeof( mstudioseqdesc_t ) <= length )
+			{
+				mstudioseqdesc_t *pseq = (mstudioseqdesc_t *)( pFile + phdr->seqindex );
+				for( int i = 0; i < phdr->numseq; i++ )
+				{
+					if( SeqLabelEquals( pseq[i].label, szLabel ) )
+					{
+						seq = i;
+						break;
+					}
+				}
+			}
+		}
+		FREE_FILE( pFile );
+	}
+
+	if( nCache < 64 && strlen( szModel ) < sizeof( cache[0].model ) && strlen( szLabel ) < sizeof( cache[0].label ) )
+	{
+		strcpy( cache[nCache].model, szModel );
+		strcpy( cache[nCache].label, szLabel );
+		cache[nCache].seq = seq;
+		nCache++;
+	}
+	return seq;
+}
+
 void CBasePlayerWeapon::Holster( int skiplocal /* = 0 */ )
 { 
 	m_fInReload = FALSE; // cancel any reload in progress.
 
 	if ( m_pPlayer )
 	{
-		EMIT_SOUND( ENT( m_pPlayer->pev ), CHAN_ITEM, "common/desequipar.wav", 1.0f, ATTN_NORM );
-		int iHolsterAnim = LookupSequence( "holster" );
+		// El sonido de desequipar lo reproduce CBasePlayer::SelectItem (una sola vez, para todas las armas)
+		int iHolsterAnim = -1;
+		if ( m_pPlayer->pev->viewmodel )
+			iHolsterAnim = LookupViewModelSequence( STRING( m_pPlayer->pev->viewmodel ), "holster" );
 		if ( iHolsterAnim >= 0 )
 		{
 			SendWeaponAnim( iHolsterAnim, skiplocal );
