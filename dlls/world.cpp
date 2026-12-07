@@ -510,6 +510,8 @@ void CWorld::Precache( void )
 	PRECACHE_SOUND( "items/suitchargeok1.wav" );//!!! temporary sound for respawning weapons.
 	PRECACHE_SOUND( "items/gunpickup2.wav" );// player picks up a gun.
 
+	PRECACHE_SOUND( "common/bodydrop1.wav" );
+	PRECACHE_SOUND( "common/bodydrop2.wav" );
 	PRECACHE_SOUND( "common/bodydrop3.wav" );// dead bodies hitting the ground (animation events)
 	PRECACHE_SOUND( "common/bodydrop4.wav" );
 	
@@ -521,15 +523,15 @@ void CWorld::Precache( void )
 	PRECACHE_SOUND( "weapons/ric3.wav" );
 	PRECACHE_SOUND( "weapons/ric4.wav" );
 	PRECACHE_SOUND( "weapons/ric5.wav" );
-    PRECACHE_SOUND("misc/hitmarker.wav");
-	PRECACHE_SOUND("misc/critical357.wav");
+	PRECACHE_SOUND( "misc/hitmarker.wav" );
+	PRECACHE_SOUND( "misc/critical357.wav" );
 
 	//
 	// Setup light animation tables. 'a' is total darkness, 'z' is maxbright.
 	//
 
-	// 0 normal
-	LIGHT_STYLE( 0, "m" );
+	// 0 normal (bajado de "m" a "k" para oscurecer pasillos y mejorar contraste)
+	LIGHT_STYLE( 0, "k" );
 
 	// 1 FLICKER (first variety)
 	LIGHT_STYLE( 1, "mmnmmommommnonmmonqnmmo" );
@@ -718,4 +720,3 @@ void CWorld::KeyValue( KeyValueData *pkvd )
 	else
 		CBaseEntity::KeyValue( pkvd );
 }
-
