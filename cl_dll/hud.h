@@ -403,6 +403,7 @@ public:
 	void Reset( void );
 	int MsgFunc_Flashlight( const char *pszName,  int iSize, void *pbuf );
 	int MsgFunc_FlashBat( const char *pszName,  int iSize, void *pbuf );
+	void UpdateLight( const float *vieworg, const float *viewangles );
 
 private:
 	HSPRITE m_hSprite1;
