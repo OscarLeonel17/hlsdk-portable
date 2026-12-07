@@ -171,10 +171,14 @@ static void UpdateFirstPersonBody( void )
 	gEngfuncs.GetViewAngles( vecViewAngles );
 	gEngfuncs.pEventAPI->EV_LocalPlayerViewheight( vecViewOfs );
 
-	if( Length( v_origin ) > 0.01f )
+if( Length( v_origin ) > 0.01f )
+	{
 		VectorSubtract( v_origin, vecViewOfs, vecBaseOrigin );
+	}
 	else
+	{
 		VectorCopy( player->origin, vecBaseOrigin );
+	}
 
 	if( cl_firstperson_body_offset && cl_firstperson_body_offset->value != 0.0f )
 	{
