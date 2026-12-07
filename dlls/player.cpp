@@ -970,19 +970,9 @@ void CBasePlayer::RemoveAllItems( BOOL removeSuit )
 	else
 		pev->weapons &= ~WEAPON_ALLWEAPONS;
 
-// Turn off flashlight
+	// Turn off flashlight
 	if (removeSuit)
-	{
 		ClearBits( pev->effects, EF_DIMLIGHT );
-		if( FlashlightIsOn() )
-		{
-			ClearBits( m_afPhysicsFlags, PFLAG_FLASHLIGHT );
-			MESSAGE_BEGIN( MSG_ONE, gmsgFlashlight, NULL, pev );
-				WRITE_BYTE( 0 );
-				WRITE_BYTE( m_iFlashBattery );
-			MESSAGE_END();
-		}
-	}
 
 	for( i = 0; i < MAX_AMMO_SLOTS; i++ )
 		m_rgAmmo[i] = 0;
@@ -3545,7 +3535,7 @@ CBaseEntity *FindEntityForward( CBaseEntity *pMe )
 
 BOOL CBasePlayer::FlashlightIsOn( void )
 {
-	return FBitSet( m_afPhysicsFlags, PFLAG_FLASHLIGHT );
+	return FBitSet( pev->effects, EF_DIMLIGHT );
 }
 
 void CBasePlayer::FlashlightTurnOn( void )
@@ -3558,7 +3548,7 @@ void CBasePlayer::FlashlightTurnOn( void )
 	if( (pev->weapons & ( 1 << WEAPON_SUIT ) ) )
 	{
 		EMIT_SOUND_DYN( ENT( pev ), CHAN_WEAPON, SOUND_FLASHLIGHT_ON, 1.0, ATTN_NORM, 0, PITCH_NORM );
-		SetBits( m_afPhysicsFlags, PFLAG_FLASHLIGHT );
+		SetBits( pev->effects, EF_DIMLIGHT );
 		MESSAGE_BEGIN( MSG_ONE, gmsgFlashlight, NULL, pev );
 			WRITE_BYTE( 1 );
 			WRITE_BYTE( m_iFlashBattery );
@@ -3571,7 +3561,7 @@ void CBasePlayer::FlashlightTurnOn( void )
 void CBasePlayer::FlashlightTurnOff( void )
 {
 	EMIT_SOUND_DYN( ENT( pev ), CHAN_WEAPON, SOUND_FLASHLIGHT_OFF, 1.0, ATTN_NORM, 0, PITCH_NORM );
-	ClearBits( m_afPhysicsFlags, PFLAG_FLASHLIGHT );
+	ClearBits( pev->effects, EF_DIMLIGHT );
 	MESSAGE_BEGIN( MSG_ONE, gmsgFlashlight, NULL, pev );
 		WRITE_BYTE( 0 );
 		WRITE_BYTE( m_iFlashBattery );
