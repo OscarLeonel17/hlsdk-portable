@@ -2659,30 +2659,30 @@ void CBaseMonster::HandleAnimEvent( MonsterEvent_t *pEvent )
 	case SCRIPT_EVENT_ENDANIMATION:		// Set ending animation sequence to
 		break;
 #endif
-	case MONSTER_EVENT_BODYDROP_HEAVY:
+case MONSTER_EVENT_BODYDROP_HEAVY:
 		if( pev->flags & FL_ONGROUND )
 		{
-			if( RANDOM_LONG( 0, 1 ) == 0 )
+			static const char *szBodyDrops[4] =
 			{
-				EMIT_SOUND_DYN( ENT( pev ), CHAN_BODY, "common/bodydrop3.wav", 1, ATTN_NORM, 0, 90 );
-			}
-			else
-			{
-				EMIT_SOUND_DYN( ENT( pev ), CHAN_BODY, "common/bodydrop4.wav", 1, ATTN_NORM, 0, 90 );
-			}
+				"common/bodydrop1.wav",
+				"common/bodydrop2.wav",
+				"common/bodydrop3.wav",
+				"common/bodydrop4.wav"
+			};
+			EMIT_SOUND_DYN( ENT( pev ), CHAN_BODY, szBodyDrops[RANDOM_LONG( 0, 3 )], 1, ATTN_NORM, 0, 90 );
 		}
 		break;
 	case MONSTER_EVENT_BODYDROP_LIGHT:
 		if( pev->flags & FL_ONGROUND )
 		{
-			if( RANDOM_LONG( 0, 1 ) == 0 )
+			static const char *szBodyDrops[4] =
 			{
-				EMIT_SOUND( ENT( pev ), CHAN_BODY, "common/bodydrop3.wav", 1, ATTN_NORM );
-			}
-			else
-			{
-				EMIT_SOUND( ENT( pev ), CHAN_BODY, "common/bodydrop4.wav", 1, ATTN_NORM );
-			}
+				"common/bodydrop1.wav",
+				"common/bodydrop2.wav",
+				"common/bodydrop3.wav",
+				"common/bodydrop4.wav"
+			};
+			EMIT_SOUND( ENT( pev ), CHAN_BODY, szBodyDrops[RANDOM_LONG( 0, 3 )], 1, ATTN_NORM );
 		}
 		break;
 	case MONSTER_EVENT_SWISHSOUND:
