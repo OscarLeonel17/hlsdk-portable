@@ -6,7 +6,7 @@
 *	Software, Inc. ("Id Technology").  Id Technology (c) 1996 Id Software, Inc. 
 *	All Rights Reserved.
 *
-*   Use, distribution, or modification of this source code and/or resulting
+*   Use, distribution, and modification of this source code and/or resulting
 *   object code is restricted to non-commercial enhancements to products from
 *   Valve LLC.  All other use, distribution, or modification is prohibited
 *   without written permission from Valve LLC.
@@ -21,13 +21,6 @@
 #include "hud.h"
 #include "cl_util.h"
 #include "parsemsg.h"
-#include "const.h"
-#include "entity_state.h"
-#include "cl_entity.h"
-#include "pm_defs.h"
-#include "pmtrace.h"
-#include "event_api.h"
-#include "r_efx.h"
 
 #include <string.h>
 #include <stdio.h>
@@ -162,111 +155,4 @@ int CHudFlashlight::Draw( float flTime )
 	}
 
 	return 1;
-}
-
-void CHudFlashlight::UpdateLight( const float *vieworg, const float *viewangles )
-{
-	float flTime = gEngfuncs.GetClientTime();
-
-	if( !m_fOn || m_iBat <= 0 )
-	{
-		dlight_t *dlOff1 = gEngfuncs.pEfxAPI->CL_AllocDlight( 1001 );
-		if( dlOff1 )
-		{
-			dlOff1->die = 0.0f;
-			dlOff1->radius = 0.0f;
-		}
-
-		dlight_t *dlOff2 = gEngfuncs.pEfxAPI->CL_AllocDlight( 1002 );
-		if( dlOff2 )
-		{
-			dlOff2->die = 0.0f;
-			dlOff2->radius = 0.0f;
-		}
-		return;
-	}
-
-	cl_entity_t *pPlayer = gEngfuncs.GetLocalPlayer();
-	if( !pPlayer )
-		return;
-
-	vec3_t vecAngles, forward;
-	VectorCopy( viewangles, vecAngles );
-	AngleVectors( vecAngles, forward, NULL, NULL );
-
-	const float flMaxDist = 1100.0f;
-	vec3_t vecStart, vecEnd;
-	VectorCopy( vieworg, vecStart );
-	VectorMA( vecStart, flMaxDist, forward, vecEnd );
-
-	pmtrace_t tr;
-	gEngfuncs.pEventAPI->EV_SetTraceHull( 2 );
-	gEngfuncs.pEventAPI->EV_PlayerTrace( vecStart, vecEnd, PM_STUDIO_IGNORE, pPlayer->index - 1, &tr );
-
-	vec3_t vecDelta;
-	VectorSubtract( tr.endpos, vecStart, vecDelta );
-	float flDist = Length( vecDelta );
-
-	bool bHitWorld = ( tr.fraction < 1.0f ) && ( gEngfuncs.PM_PointContents( tr.endpos, NULL ) != CONTENTS_SKY );
-
-	if( bHitWorld )
-	{
-		float flRadius = 52.0f + flDist * 0.20f;
-		if( flRadius < 52.0f ) flRadius = 52.0f;
-		if( flRadius > 215.0f ) flRadius = 215.0f;
-
-		float flFalloff = 1.0f - ( flDist / flMaxDist ) * 0.65f;
-		if( flFalloff < 0.30f ) flFalloff = 0.30f;
-
-		vec3_t vecLightPos;
-		VectorMA( tr.endpos, 10.0f, tr.plane.normal, vecLightPos );
-
-		dlight_t *dl = gEngfuncs.pEfxAPI->CL_AllocDlight( 1001 );
-		if( dl )
-		{
-			VectorCopy( vecLightPos, dl->origin );
-			dl->radius = flRadius;
-			dl->color.r = (byte)( 255.0f * flFalloff );
-			dl->color.g = (byte)( 244.0f * flFalloff );
-			dl->color.b = (byte)( 214.0f * flFalloff );
-			dl->die = flTime + 0.05f;
-			dl->decay = 0.0f;
-		}
-	}
-	else
-	{
-		dlight_t *dlOff1 = gEngfuncs.pEfxAPI->CL_AllocDlight( 1001 );
-		if( dlOff1 )
-		{
-			dlOff1->die = 0.0f;
-			dlOff1->radius = 0.0f;
-		}
-	}
-
-	if( flDist > 140.0f || !bHitWorld )
-	{
-		vec3_t vecSpillPos;
-		VectorMA( vecStart, 42.0f, forward, vecSpillPos );
-
-		dlight_t *dlSpill = gEngfuncs.pEfxAPI->CL_AllocDlight( 1002 );
-		if( dlSpill )
-		{
-			VectorCopy( vecSpillPos, dlSpill->origin );
-			dlSpill->radius = 85.0f;
-			dlSpill->color.r = 85;
-			dlSpill->color.g = 80;
-			dlSpill->color.b = 68;
-			dlSpill->die = flTime + 0.05f;
-			dlSpill->decay = 0.0f;
-		}
-	}
-	else
-	{
-		dlight_t *dlOff2 = gEngfuncs.pEfxAPI->CL_AllocDlight( 1002 );
-		if( dlOff2 )
-		{
-			dlOff2->die = 0.0f;
-			dlOff2->radius = 0.0f;
-		}
-	}
 }
