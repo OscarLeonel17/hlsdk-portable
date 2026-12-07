@@ -36,13 +36,14 @@ static cvar_t *cl_firstperson_body = NULL;
 // 1 = rechaza al jugador real en HUD_AddEntity (comportamiento anterior). Por defecto 0:
 // rechazarlo hace que el motor descarte tambien sus efectos (p.ej. la linterna).
 static cvar_t *cl_firstperson_body_hide = NULL;
+static cvar_t *cl_firstperson_body_offset = NULL;
 
 static int FindSequenceByName( struct model_s *mod, const char *name )
 {
 	if( !mod || !name || mod->type != mod_studio )
 		return -1;
 
-		studiohdr_t *pstudiohdr = (studiohdr_t *)IEngineStudio.Mod_Extradata( mod );
+	studiohdr_t *pstudiohdr = (studiohdr_t *)IEngineStudio.Mod_Extradata( mod );
 	if( !pstudiohdr )
 		return -1;
 
@@ -54,6 +55,82 @@ static int FindSequenceByName( struct model_s *mod, const char *name )
 	}
 
 	return -1;
+}
+
+static void UpdateClearFlashlight( struct cl_entity_s *ent )
+{
+	if( !ent || !ent->player )
+		return;
+
+	if( !( ent->curstate.effects & EF_DIMLIGHT ) )
+		return;
+
+	// Desactivamos EF_DIMLIGHT para que el motor no dibuje la linterna opaca original
+	ent->curstate.effects &= ~EF_DIMLIGHT;
+
+	cl_entity_t *localPlayer = gEngfuncs.GetLocalPlayer();
+	if( ent == localPlayer )
+	{
+		vec3_t vecAngles, vecForward, vecViewOfs, vecSrc, vecEnd;
+		pmtrace_t tr;
+
+		gEngfuncs.GetViewAngles( vecAngles );
+		gEngfuncs.pfnAngleVectors( vecAngles, vecForward, NULL, NULL );
+		gEngfuncs.pEventAPI->EV_LocalPlayerViewheight( vecViewOfs );
+
+		VectorAdd( ent->origin, vecViewOfs, vecSrc );
+		VectorMA( vecSrc, 12.0f, vecForward, vecSrc );
+		VectorMA( vecSrc, 1500.0f, vecForward, vecEnd );
+
+		gEngfuncs.pEventAPI->EV_PushPMStates();
+		gEngfuncs.pEventAPI->EV_SetTraceHull( 2 );
+		gEngfuncs.pEventAPI->EV_PlayerTrace( vecSrc, vecEnd, PM_STUDIO_IGNORE, -1, &tr );
+		gEngfuncs.pEventAPI->EV_PopPMStates();
+
+		float flTime = gEngfuncs.GetClientTime();
+
+		// Luz 1: Ilumina de forma clara el pasillo delante tuyo
+		dlight_t *dlNear = gEngfuncs.pEfxAPI->CL_AllocDlight( ent->index );
+		VectorMA( vecSrc, 110.0f, vecForward, dlNear->origin );
+		dlNear->radius = 165.0f;
+		dlNear->color.r = 235;
+		dlNear->color.g = 242;
+		dlNear->color.b = 255;
+		dlNear->die = flTime + 0.05f;
+
+		// Luz 2: Luz principal clara y amplia donde apunta la mira
+		dlight_t *dlFar = gEngfuncs.pEfxAPI->CL_AllocDlight( ent->index + 64 );
+		VectorMA( tr.endpos, -14.0f, vecForward, dlFar->origin );
+		dlFar->radius = 280.0f;
+		dlFar->color.r = 255;
+		dlFar->color.g = 255;
+		dlFar->color.b = 248;
+		dlFar->die = flTime + 0.05f;
+	}
+	else
+	{
+		vec3_t vecForward, vecSrc, vecEnd;
+		pmtrace_t tr;
+
+		gEngfuncs.pfnAngleVectors( ent->angles, vecForward, NULL, NULL );
+		VectorCopy( ent->origin, vecSrc );
+		vecSrc[2] += 24.0f;
+		VectorMA( vecSrc, 16.0f, vecForward, vecSrc );
+		VectorMA( vecSrc, 1500.0f, vecForward, vecEnd );
+
+		gEngfuncs.pEventAPI->EV_PushPMStates();
+		gEngfuncs.pEventAPI->EV_SetTraceHull( 2 );
+		gEngfuncs.pEventAPI->EV_PlayerTrace( vecSrc, vecEnd, PM_STUDIO_IGNORE, -1, &tr );
+		gEngfuncs.pEventAPI->EV_PopPMStates();
+
+		dlight_t *dl = gEngfuncs.pEfxAPI->CL_AllocDlight( ent->index );
+		VectorMA( tr.endpos, -14.0f, vecForward, dl->origin );
+		dl->radius = 240.0f;
+		dl->color.r = 255;
+		dl->color.g = 255;
+		dl->color.b = 245;
+		dl->die = gEngfuncs.GetClientTime() + 0.05f;
+	}
 }
 
 static void UpdateFirstPersonBody( void )
@@ -70,8 +147,12 @@ static void UpdateFirstPersonBody( void )
 	cl_entity_t *player = gEngfuncs.GetLocalPlayer();
 	if( !player )
 		return;
+
 	if( !cl_firstperson_body_hide )
 		cl_firstperson_body_hide = gEngfuncs.pfnRegisterVariable( "cl_firstperson_body_hide", "0", FCVAR_ARCHIVE );
+
+	if( !cl_firstperson_body_offset )
+		cl_firstperson_body_offset = gEngfuncs.pfnRegisterVariable( "cl_firstperson_body_offset", "0", FCVAR_ARCHIVE );
 
 	int modelindex = 0;
 	struct model_s *mod = gEngfuncs.CL_LoadModel( "models/player_legs.mdl", &modelindex );
@@ -86,23 +167,54 @@ static void UpdateFirstPersonBody( void )
 		return;
 	}
 
+	vec3_t vecViewAngles, vecViewOfs, vecBaseOrigin;
+	gEngfuncs.GetViewAngles( vecViewAngles );
+	gEngfuncs.pEventAPI->EV_LocalPlayerViewheight( vecViewOfs );
+
+	if( VectorLength( v_origin ) > 0.01f )
+		VectorSubtract( v_origin, vecViewOfs, vecBaseOrigin );
+	else
+		VectorCopy( player->origin, vecBaseOrigin );
+
+	if( cl_firstperson_body_offset && cl_firstperson_body_offset->value != 0.0f )
+	{
+		vec3_t vecFlatAngles( 0.0f, vecViewAngles[1], 0.0f );
+		vec3_t vecFlatForward;
+		gEngfuncs.pfnAngleVectors( vecFlatAngles, vecFlatForward, NULL, NULL );
+		VectorMA( vecBaseOrigin, cl_firstperson_body_offset->value, vecFlatForward, vecBaseOrigin );
+	}
+
 	g_PlayerFP = *player;
 	g_PlayerFP.player = 0;
 	g_PlayerFP.index = 0;
 	g_PlayerFP.model = mod;
+	g_PlayerFP.curstate.entityType = ET_NORMAL;
+	g_PlayerFP.curstate.number = 0;
 	g_PlayerFP.curstate.modelindex = modelindex;
 	g_PlayerFP.curstate.weaponmodel = 0;
 	g_PlayerFP.curstate.body = 0;
+	g_PlayerFP.curstate.movetype = MOVETYPE_NONE;
+	g_PlayerFP.curstate.solid = SOLID_NOT;
+	g_PlayerFP.curstate.framerate = 1.0f;
+
+	// Posicion y orientacion limpias sincronizadas con la camara
+	VectorCopy( vecBaseOrigin, g_PlayerFP.origin );
+	VectorCopy( vecBaseOrigin, g_PlayerFP.curstate.origin );
+	VectorCopy( vecBaseOrigin, g_PlayerFP.prevstate.origin );
+
 	// No heredar efectos del jugador (linterna, flashes) ni su transparencia
 	g_PlayerFP.curstate.effects = 0;
 	g_PlayerFP.curstate.rendermode = kRenderNormal;
 	g_PlayerFP.curstate.renderamt = 255;
 	g_PlayerFP.curstate.renderfx = kRenderFxNone;
 	g_PlayerFP.angles[0] = 0.0f;
+	g_PlayerFP.angles[1] = vecViewAngles[1];
 	g_PlayerFP.angles[2] = 0.0f;
 	g_PlayerFP.curstate.angles[0] = 0.0f;
+	g_PlayerFP.curstate.angles[1] = vecViewAngles[1];
 	g_PlayerFP.curstate.angles[2] = 0.0f;
 	g_PlayerFP.latched.prevangles[0] = 0.0f;
+	g_PlayerFP.latched.prevangles[1] = vecViewAngles[1];
 	g_PlayerFP.latched.prevangles[2] = 0.0f;
 
 	float speed2D = sqrtf( player->curstate.velocity[0] * player->curstate.velocity[0] +
@@ -114,9 +226,24 @@ static void UpdateFirstPersonBody( void )
 	if( seqIdle < 0 )
 		seqIdle = 0;
 
-	// Secuencia por defecto valida para el modelo de piernas (no la del modelo del jugador)
-	g_PlayerFP.curstate.sequence = seqIdle;
-	g_PlayerFP.curstate.gaitsequence = seqIdle;
+	int targetSeq = seqIdle;
+	if( speed2D > 320.0f && seqRun2 >= 0 )
+		targetSeq = seqRun2;
+	else if( speed2D > 10.0f && seqRun1 >= 0 )
+		targetSeq = seqRun1;
+
+	static int s_iLastSeq = -1;
+	static float s_flAnimTime = 0.0f;
+	if( s_iLastSeq != targetSeq )
+	{
+		s_iLastSeq = targetSeq;
+		s_flAnimTime = gEngfuncs.GetClientTime();
+	}
+
+	g_PlayerFP.curstate.sequence = targetSeq;
+	g_PlayerFP.curstate.gaitsequence = targetSeq;
+	g_PlayerFP.curstate.animtime = s_flAnimTime;
+	g_PlayerFP.curstate.frame = 0.0f;
 
 	static bool s_bInfoReported = false;
 	if( !s_bInfoReported )
@@ -125,17 +252,6 @@ static void UpdateFirstPersonBody( void )
 		studiohdr_t *phdr = (studiohdr_t *)IEngineStudio.Mod_Extradata( mod );
 		gEngfuncs.Con_Printf( "[legs] OK modelo cargado: index=%d numseq=%d idle=%d run1=%d run2=%d\n",
 			modelindex, phdr ? phdr->numseq : -1, seqIdle, seqRun1, seqRun2 );
-	}
-
-	if( speed2D > 320.0f && seqRun2 >= 0 )
-	{
-		g_PlayerFP.curstate.sequence = seqRun2;
-		g_PlayerFP.curstate.gaitsequence = seqRun2;
-	}
-	else if( speed2D > 10.0f && seqRun1 >= 0 )
-	{
-		g_PlayerFP.curstate.sequence = seqRun1;
-		g_PlayerFP.curstate.gaitsequence = seqRun1;
 	}
 
 	gEngfuncs.CL_CreateVisibleEntity( ET_NORMAL, &g_PlayerFP );
@@ -161,7 +277,8 @@ HUD_AddEntity
 ========================
 */
 int DLLEXPORT HUD_AddEntity( int type, struct cl_entity_s *ent, const char *modelname )
-{	if( !cl_firstperson_body )
+{
+	if( !cl_firstperson_body )
 		cl_firstperson_body = gEngfuncs.pfnRegisterVariable( "cl_firstperson_body", "1", FCVAR_ARCHIVE );
 
 	switch( type )
@@ -178,6 +295,9 @@ int DLLEXPORT HUD_AddEntity( int type, struct cl_entity_s *ent, const char *mode
 	// in spectator mode:
 	// each frame every entity passes this function, so the overview hooks 
 	// it to filter the overview entities
+
+	// Procesar nuestra linterna clara antes de filtrar al jugador
+	UpdateClearFlashlight( ent );
 
 	if( g_iUser1 )
 	{
@@ -356,207 +476,6 @@ void DLLEXPORT HUD_TxferPredictionData( struct entity_state_s *ps, const struct 
 	memcpy( wd, pwd, MAX_WEAPONS * sizeof(weapon_data_t) );
 }
 
-/*
-//#define TEST_IT	1
-#if TEST_IT
-
-cl_entity_t mymodel[9];
-
-void MoveModel( void )
-{
-	cl_entity_t *player;
-	int i, j;
-	int modelindex;
-	struct model_s *mod;
-
-	// Load it up with some bogus data
-	player = gEngfuncs.GetLocalPlayer();
-	if( !player )
-		return;
-
-	mod = gEngfuncs.CL_LoadModel( "models/sentry3.mdl", &modelindex );
-	for( i = 0; i < 3; i++ )
-	{
-		for( j = 0; j < 3; j++ )
-		{
-			// Don't draw over ourself...
-			if( ( i == 1 ) && ( j == 1 ) )
-				continue;
-
-			mymodel[i * 3 + j] = *player;
-
-			mymodel[i * 3 + j].player = 0;
-
-			mymodel[i * 3 + j].model = mod;
-			mymodel[i * 3 + j].curstate.modelindex = modelindex;
-		
-			// Move it out a bit
-			mymodel[i * 3 + j].origin[0] = player->origin[0] + 50 * ( 1 - i );
-			mymodel[i * 3 + j].origin[1] = player->origin[1] + 50 * ( 1 - j );
-
-			gEngfuncs.CL_CreateVisibleEntity( ET_NORMAL, &mymodel[i * 3 + j] );
-		}
-	}
-}
-#endif
-
-//#define TRACE_TEST	1
-#if TRACE_TEST
-
-extern int hitent;
-
-cl_entity_t hit;
-
-void TraceModel( void )
-{
-	cl_entity_t *ent;
-
-	if( hitent <= 0 )
-		return;
-
-	// Load it up with some bogus data
-	ent = gEngfuncs.GetEntityByIndex( hitent );
-	if( !ent )
-		return;
-
-	hit = *ent;
-	//hit.curstate.rendermode = kRenderTransTexture;
-	//hit.curstate.renderfx = kRenderFxGlowShell;
-	//hit.curstate.renderamt = 100;
-
-	hit.origin[2] += 40;
-
-	gEngfuncs.CL_CreateVisibleEntity( ET_NORMAL, &hit );
-}
-#endif
-*/
-
-/*
-void ParticleCallback( struct particle_s *particle, float frametime )
-{
-	int i;
-
-	for( i = 0; i < 3; i++ )
-	{
-		particle->org[i] += particle->vel[i] * frametime;
-	}
-}
-
-cvar_t *color = NULL;
-void Particles( void )
-{
-	static float lasttime;
-	float curtime;
-
-	curtime = gEngfuncs.GetClientTime();
-
-	if( ( curtime - lasttime ) < 2.0f )
-		return;
-
-	if( !color )
-	{
-		color = gEngfuncs.pfnRegisterVariable( "color", "255 0 0", 0 );
-	}
-
-	lasttime = curtime;
-
-	// Create a few particles
-	particle_t *p;
-	int i, j;
-
-	for( i = 0; i < 1000; i++ )
-	{
-		int r, g, b;
-		p = gEngfuncs.pEfxAPI->R_AllocParticle( ParticleCallback );
-		if( !p )
-			break;
-
-		for( j = 0; j < 3; j++ )
-		{
-			p->org[j] = v_origin[j] + gEngfuncs.pfnRandomFloat( -32.0f, 32.0f );
-			p->vel[j] = gEngfuncs.pfnRandomFloat( -100.0f, 100.0f );
-		}
-
-		if( color )
-		{
-			sscanf( color->string, "%i %i %i", &r, &g, &b );
-		}
-		else
-		{
-			r = 192;
-			g = 0;
-			b = 0;
-		}
-
-		p->color = gEngfuncs.pEfxAPI->R_LookupColor( r, g, b );
-		gEngfuncs.pEfxAPI->R_GetPackedColor( &p->packedColor, p->color );
-
-		// p->die is set to current time so all you have to do is add an additional time to it
-		p->die += 3.0f;
-	}
-}
-*/
-
-/*
-void TempEntCallback( struct tempent_s *ent, float frametime, float currenttime )
-{
-	int i;
-
-	for( i = 0; i < 3; i++ )
-	{
-		ent->entity.curstate.origin[i] += ent->entity.baseline.origin[i] * frametime;
-	}
-}
-
-void TempEnts( void )
-{
-	static float lasttime;
-	float curtime;
-
-	curtime = gEngfuncs.GetClientTime();
-
-	if( ( curtime - lasttime ) < 10.0f )
-		return;
-
-	lasttime = curtime;
-
-	TEMPENTITY *p;
-	int i, j;
-	struct model_s *mod;
-	vec3_t origin;
-	int index;
-
-	mod = gEngfuncs.CL_LoadModel( "sprites/laserdot.spr", &index );
-
-	for( i = 0; i < 100; i++ )
-	{
-		for( j = 0; j < 3; j++ )
-		{
-			origin[j] = v_origin[j];
-			if( j != 2 )
-			{
-				origin[j] += 75;
-			}
-		}
-
-		p = gEngfuncs.pEfxAPI->CL_TentEntAllocCustom( (float *)&origin, mod, 0, TempEntCallback );
-		if( !p )
-			break;
-
-		for( j = 0; j < 3; j++ )
-		{
-			p->entity.curstate.origin[j] = origin[j];
-
-			// Store velocity in baseline origin
-			p->entity.baseline.origin[j] = gEngfuncs.pfnRandomFloat( -100.0f, 100.0f );
-		}
-
-		// p->die is set to current time so all you have to do is add an additional time to it
-		p->die += 10.0f;
-	}
-}
-*/
-
 #if BEAM_TEST
 // Note can't index beam[0] in Beam callback, so don't use that index
 // Room for 1 beam ( 0 can't be used )
@@ -637,23 +556,6 @@ Gives us a chance to add additional entities to the render this frame
 */
 void DLLEXPORT HUD_CreateEntities( void )
 {
-	// e.g., create a persistent cl_entity_t somewhere.
-	// Load an appropriate model into it ( gEngfuncs.CL_LoadModel )
-	// Call gEngfuncs.CL_CreateVisibleEntity to add it to the visedicts list
-/*
-#if TEST_IT
-	MoveModel();
-#endif
-#if TRACE_TEST
-	TraceModel();
-#endif
-*/
-/*
-	Particles();
-*/
-/*
-	TempEnts();
-*/
 #if BEAM_TEST
 	Beams();
 #endif
@@ -720,16 +622,12 @@ void DLLEXPORT HUD_TempEntUpdate (
 	static int gTempEntFrame = 0;
 	int			i;
 	TEMPENTITY	*pTemp, *pnext, *pprev;
-	float		/*freq,*/ gravity, gravitySlow, life, fastFreq;
+	float		gravity, gravitySlow, life, fastFreq;
 
 	// Nothing to simulate
 	if( !*ppTempEntActive )	
 		return;
 
-	// in order to have tents collide with players, we have to run the player prediction code so
-	// that the client has the player list. We run this code once when we detect any COLLIDEALL 
-	// tent, then set this BOOL to true so the code doesn't get run again if there's more than
-	// one COLLIDEALL ent for this update. (often are).
 	gEngfuncs.pEventAPI->EV_SetUpPlayerPrediction( false, true );
 
 	// Store off the old count
@@ -758,7 +656,6 @@ void DLLEXPORT HUD_TempEntUpdate (
 	}
 
 	pprev = NULL;
-	//freq = client_time * 0.01;
 	fastFreq = client_time * 5.5;
 	gravity = -frametime * cl_gravity;
 	gravitySlow = gravity * 0.5f;
@@ -844,10 +741,6 @@ void DLLEXPORT HUD_TempEntUpdate (
 			}
 			else if( pTemp->flags & FTENT_SPIRAL )
 			{
-				/*float s, c;
-				s = sin( pTemp->entity.baseline.origin[2] + fastFreq );
-				c = cos( pTemp->entity.baseline.origin[2] + fastFreq );*/
-
 				pTemp->entity.origin[0] += pTemp->entity.baseline.origin[0] * (float)frametime + 8 * sin( client_time * 20 + (size_t)pTemp );
 				pTemp->entity.origin[1] += pTemp->entity.baseline.origin[1] * (float)frametime + 4 * sin( client_time * 30 + (size_t)pTemp );
 				pTemp->entity.origin[2] += pTemp->entity.baseline.origin[2] * (float)frametime;
@@ -882,11 +775,6 @@ void DLLEXPORT HUD_TempEntUpdate (
 					pTemp->entity.curstate.frame = pTemp->entity.curstate.frame - (int)( pTemp->entity.curstate.frame );
 				}
 			}
-// Experiment
-#if 0
-			if( pTemp->flags & FTENT_SCALE )
-				pTemp->entity.curstate.framerate += 20.0 * ( frametime / pTemp->entity.curstate.framerate );
-#endif
 
 			if( pTemp->flags & FTENT_ROTATE )
 			{
@@ -942,8 +830,6 @@ void DLLEXPORT HUD_TempEntUpdate (
 
 						if( pTemp->flags & FTENT_SPARKSHOWER )
 						{
-							// Chop spark speeds a bit more
-							//
 							VectorScale( pTemp->entity.baseline.origin, 0.6f, pTemp->entity.baseline.origin );
 
 							if( Length( pTemp->entity.baseline.origin ) < 10 )
@@ -1007,7 +893,6 @@ void DLLEXPORT HUD_TempEntUpdate (
 						
 						if( damp != 1 )
 						{
-
 							VectorScale( pTemp->entity.baseline.origin, damp, pTemp->entity.baseline.origin );
 							VectorScale( pTemp->entity.angles, 0.9, pTemp->entity.angles );
 						}
