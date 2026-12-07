@@ -68,6 +68,15 @@ extern cvar_t	*cl_vsmoothing;
 extern cvar_t	*cl_viewbob;
 extern Vector   dead_viewangles;
 
+// === CAMARA DE MUERTE (tercera persona al morir) ===
+extern int g_bDeathCam;   // definido en in_camera.cpp
+void V_GetChaseOrigin( float * angles, float * origin, float distance, float * returnvec );
+cvar_t *cl_deathcam;        // 1 = activar camara de muerte en tercera persona
+cvar_t *cl_deathcam_dist;   // distancia final de la camara
+cvar_t *cl_deathcam_pitch;  // inclinacion (grados, positivo = mira hacia abajo)
+cvar_t *cl_deathcam_speed;  // velocidad de giro lento alrededor del cuerpo (grados/seg)
+cvar_t *cl_deathcam_side;   // angulo inicial respecto a hacia donde miraba (180 = de frente)
+
 #define	CAM_MODE_RELAX		1
 #define CAM_MODE_FOCUS		2
 
@@ -585,6 +594,20 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 
 	view = gEngfuncs.GetViewModel();
 
+	// === CAMARA DE MUERTE: estado ===
+	static bool  s_bWasDead = false;
+	static float s_flDeathStart = 0.0f;
+	static float s_flDeathYaw = 0.0f;
+	bool bDeathCam = ( pparams->health <= 0 && cl_deathcam && cl_deathcam->value > 0.0f &&
+	                   !gEngfuncs.IsSpectateOnly() );
+	if ( bDeathCam && !s_bWasDead )
+	{
+		s_flDeathStart = pparams->time;
+		s_flDeathYaw = dead_viewangles[YAW];
+	}
+	s_bWasDead = bDeathCam;
+	g_bDeathCam = bDeathCam ? 1 : 0;
+
 	// Si el jugador muere, desactiva el apuntado y el sprint
 	if ( pparams->health <= 0 )
 	{
@@ -764,7 +787,7 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 		}
 	}
 
-	if( CL_IsThirdPerson() )
+	if( CL_IsThirdPerson() && !bDeathCam )
 	{
 		vec3_t ofs;
 
@@ -818,6 +841,35 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 		// Fuera de tercera persona: reinicia la camara sobre el hombro
 		g_flTPAimBlend = 0.0f;
 		g_bTPAimOn = false;
+	}
+
+	if( bDeathCam )
+	{
+		// Camara cinematografica: empieza de frente/lateral al cuerpo y se aleja girando despacio
+		float t = pparams->time - s_flDeathStart;
+		if( t < 0.0f ) t = 0.0f;
+
+		float blend = Q_min( t / 0.8f, 1.0f );
+		blend = blend * blend * ( 3.0f - 2.0f * blend );	// smoothstep
+
+		float flDist  = ( cl_deathcam_dist ? cl_deathcam_dist->value : 110.0f );
+		float flPitch = ( cl_deathcam_pitch ? cl_deathcam_pitch->value : 25.0f );
+		float flSpeed = ( cl_deathcam_speed ? cl_deathcam_speed->value : 12.0f );
+		float flSide  = ( cl_deathcam_side ? cl_deathcam_side->value : 140.0f );
+
+		vec3_t focus;
+		VectorCopy( pparams->simorg, focus );
+		focus[2] += 6.0f;	// centro aproximado del cuerpo caido
+
+		camAngles[PITCH] = flPitch * blend;
+		camAngles[YAW]   = s_flDeathYaw + flSide + t * flSpeed;
+		camAngles[ROLL]  = 0.0f;
+
+		V_GetChaseOrigin( camAngles, focus, flDist * ( 0.4f + 0.6f * blend ), pparams->vieworg );
+
+		VectorCopy( camAngles, pparams->viewangles );
+		VectorCopy( camAngles, angles );
+		AngleVectors( camAngles, pparams->forward, pparams->right, pparams->up );
 	}
 
 	if( pparams->health <= 0 )
@@ -1029,7 +1081,7 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 	}
 
 	{
-		float pitch = pparams->viewangles[0];
+		float pitch = bDeathCam ? 0.0f : pparams->viewangles[0];
 
 		if( pitch > 180.0f )
 			pitch -= 360.0f;
@@ -1750,6 +1802,8 @@ void V_CalcSpectatorRefdef( struct ref_params_s * pparams )
 
 void DLLEXPORT V_CalcRefdef( struct ref_params_s *pparams )
 {
+	g_bDeathCam = 0;	// lo vuelve a activar V_CalcNormalRefdef si corresponde
+
 	if( pparams->intermission )
 	{
 		V_CalcIntermissionRefdef( pparams );	
@@ -1819,6 +1873,13 @@ void V_Init( void )
 	cl_tpaim_dist      = gEngfuncs.pfnRegisterVariable( "cl_tpaim_dist", "55", FCVAR_ARCHIVE );
 	cl_tpaim_x         = gEngfuncs.pfnRegisterVariable( "cl_tpaim_x", "18", FCVAR_ARCHIVE );
 	cl_tpaim_z         = gEngfuncs.pfnRegisterVariable( "cl_tpaim_z", "4", FCVAR_ARCHIVE );
+
+	// Camara de muerte en tercera persona
+	cl_deathcam        = gEngfuncs.pfnRegisterVariable( "cl_deathcam", "1", FCVAR_ARCHIVE );
+	cl_deathcam_dist   = gEngfuncs.pfnRegisterVariable( "cl_deathcam_dist", "110", FCVAR_ARCHIVE );
+	cl_deathcam_pitch  = gEngfuncs.pfnRegisterVariable( "cl_deathcam_pitch", "25", FCVAR_ARCHIVE );
+	cl_deathcam_speed  = gEngfuncs.pfnRegisterVariable( "cl_deathcam_speed", "12", FCVAR_ARCHIVE );
+	cl_deathcam_side   = gEngfuncs.pfnRegisterVariable( "cl_deathcam_side", "140", FCVAR_ARCHIVE );
 
 	gEngfuncs.pfnAddCommand( "_mira_toggle", Cmd_MiraToggle );
 	gEngfuncs.pfnAddCommand( "_sprint_on", Cmd_SprintStart );
