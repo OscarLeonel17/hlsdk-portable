@@ -1158,6 +1158,11 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 		gHUD.m_iFOV = (int)( g_flCurrentFOV + 0.5f );
 	}
 
+	if ( pparams->health > 0 && !bDeathCam )
+	{
+		gHUD.m_Flash.UpdateLight( pparams->vieworg, pparams->viewangles );
+	}
+
 	lasttime = pparams->time;
 	v_origin = pparams->vieworg;
 }
