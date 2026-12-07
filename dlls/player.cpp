@@ -71,6 +71,7 @@ extern CGraph WorldGraph;
 // Cambio de arma con animacion de guardado. El estado es POR JUGADOR (antes era
 // global: con 2 o mas jugadores se perdian los cambios y se bloqueaban disparos).
 // ---------------------------------------------------------------------------
+extern int LookupViewModelSequence( const char *szModel, const char *szLabel );
 #define SWITCH_HOLSTER_TIME 0.65f
 static CBasePlayerItem *g_pPendingSwitchItem[33];
 static float g_flPendingSwitchTime[33];
@@ -117,11 +118,35 @@ static void StartDelayedSwitch( CBasePlayer *pPlayer, CBasePlayerItem *pItem )
 
 	string_t oldViewModel = pPlayer->pev->viewmodel;
 	string_t oldWeaponModel = pPlayer->pev->weaponmodel;
+	int oldAnim = pPlayer->pev->weaponanim;
+	CBasePlayerItem *pActive = pPlayer->m_pActiveItem;
 
-	pPlayer->m_pActiveItem->Holster();
+	// -1 = "el arma no puso ninguna animacion en su Holster()"
+	pPlayer->pev->weaponanim = -1;
+	pActive->Holster();
+	int iHolsterAnim = pPlayer->pev->weaponanim;
 
 	pPlayer->pev->viewmodel = oldViewModel;
 	pPlayer->pev->weaponmodel = oldWeaponModel;
+
+	// Armas sin Holster propio (pistola, mp5...): buscar la secuencia "holster" en el v_*.mdl
+	if( iHolsterAnim < 0 && oldViewModel )
+		iHolsterAnim = LookupViewModelSequence( STRING( oldViewModel ), "holster" );
+
+	if( iHolsterAnim >= 0 )
+	{
+		// Se envia SIEMPRE al cliente: con prediccion, SendWeaponAnim() la puede omitir
+		// (skiplocal) porque el cliente no sabe que el cambio esta retrasado.
+		pPlayer->pev->weaponanim = iHolsterAnim;
+		MESSAGE_BEGIN( MSG_ONE, SVC_WEAPONANIM, NULL, pPlayer->pev );
+			WRITE_BYTE( iHolsterAnim );
+			WRITE_BYTE( pActive->pev->body );
+		MESSAGE_END();
+	}
+	else
+	{
+		pPlayer->pev->weaponanim = oldAnim;
+	}
 
 	// Sonido de desequipar para TODAS las armas (CHAN_AUTO: no corta otros sonidos)
 	EMIT_SOUND( ENT( pPlayer->pev ), CHAN_AUTO, "common/desequipar.wav", 1.0f, ATTN_NORM );
