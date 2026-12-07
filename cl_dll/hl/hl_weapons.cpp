@@ -849,8 +849,10 @@ void HUD_WeaponsPostThink( local_state_s *from, local_state_s *to, usercmd_t *cm
 	// Assume that we are not going to switch weapons
 	to->client.m_iId = from->client.m_iId;
 
-	// Now see if we issued a changeweapon command ( and we're not dead )
-	if( cmd->weaponselect && ( player.pev->deadflag != ( DEAD_DISCARDBODY + 1 ) ) )
+	// El servidor retrasa el cambio de arma (animacion holster), asi que el cliente NO debe
+	// predecir el cambio: antes lo hacia al instante y luego el servidor lo corregia (frame de idle).
+	// Para volver a la prediccion original, cambia 0 por 1.
+	if( 0 && cmd->weaponselect && ( player.pev->deadflag != ( DEAD_DISCARDBODY + 1 ) ) )
 	{
 		// Switched to a different weapon?
 		if( from->weapondata[cmd->weaponselect].m_iId == cmd->weaponselect )
