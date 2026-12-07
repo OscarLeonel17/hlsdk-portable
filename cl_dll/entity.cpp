@@ -80,7 +80,7 @@ static void UpdateClearFlashlight( struct cl_entity_s *ent )
 
 		VectorAdd( ent->origin, vecViewOfs, vecSrc );
 		VectorMA( vecSrc, 12.0f, vecForward, vecSrc );
-		VectorMA( vecSrc, 1500.0f, vecForward, vecEnd );
+		VectorMA( vecSrc, 800.0f, vecForward, vecEnd );
 
 		gEngfuncs.pEventAPI->EV_PushPMStates();
 		gEngfuncs.pEventAPI->EV_SetTraceHull( 2 );
@@ -89,19 +89,19 @@ static void UpdateClearFlashlight( struct cl_entity_s *ent )
 
 		float flTime = gEngfuncs.GetClientTime();
 
-		// Luz 1: Ilumina de forma clara el pasillo delante tuyo
+		// Luz 1: Ilumina de forma suave y clara delante tuyo
 		dlight_t *dlNear = gEngfuncs.pEfxAPI->CL_AllocDlight( ent->index );
-		VectorMA( vecSrc, 110.0f, vecForward, dlNear->origin );
-		dlNear->radius = 165.0f;
-		dlNear->color.r = 235;
-		dlNear->color.g = 242;
-		dlNear->color.b = 255;
+		VectorMA( vecSrc, 95.0f, vecForward, dlNear->origin );
+		dlNear->radius = 150.0f;
+		dlNear->color.r = 215;
+		dlNear->color.g = 225;
+		dlNear->color.b = 240;
 		dlNear->die = flTime + 0.05f;
 
-		// Luz 2: Luz principal clara y amplia donde apunta la mira
+		// Luz 2: Luz principal clara en el punto donde apunta la mira (sin exagerar lejos)
 		dlight_t *dlFar = gEngfuncs.pEfxAPI->CL_AllocDlight( ent->index + 64 );
 		VectorMA( tr.endpos, -14.0f, vecForward, dlFar->origin );
-		dlFar->radius = 280.0f;
+		dlFar->radius = 215.0f;
 		dlFar->color.r = 255;
 		dlFar->color.g = 255;
 		dlFar->color.b = 248;
@@ -116,7 +116,7 @@ static void UpdateClearFlashlight( struct cl_entity_s *ent )
 		VectorCopy( ent->origin, vecSrc );
 		vecSrc[2] += 24.0f;
 		VectorMA( vecSrc, 16.0f, vecForward, vecSrc );
-		VectorMA( vecSrc, 1500.0f, vecForward, vecEnd );
+		VectorMA( vecSrc, 800.0f, vecForward, vecEnd );
 
 		gEngfuncs.pEventAPI->EV_PushPMStates();
 		gEngfuncs.pEventAPI->EV_SetTraceHull( 2 );
@@ -125,7 +125,7 @@ static void UpdateClearFlashlight( struct cl_entity_s *ent )
 
 		dlight_t *dl = gEngfuncs.pEfxAPI->CL_AllocDlight( ent->index );
 		VectorMA( tr.endpos, -14.0f, vecForward, dl->origin );
-		dl->radius = 240.0f;
+		dl->radius = 200.0f;
 		dl->color.r = 255;
 		dl->color.g = 255;
 		dl->color.b = 245;
@@ -171,7 +171,7 @@ static void UpdateFirstPersonBody( void )
 	gEngfuncs.GetViewAngles( vecViewAngles );
 	gEngfuncs.pEventAPI->EV_LocalPlayerViewheight( vecViewOfs );
 
-if( Length( v_origin ) > 0.01f )
+	if( Length( v_origin ) > 0.01f )
 	{
 		VectorSubtract( v_origin, vecViewOfs, vecBaseOrigin );
 	}
