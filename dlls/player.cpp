@@ -67,6 +67,77 @@ extern CGraph WorldGraph;
 #define	FLASH_DRAIN_TIME	 1.2f //100 units/3 minutes
 #define	FLASH_CHARGE_TIME	 0.2f // 100 units/20 seconds  (seconds per unit)
 
+// ---------------------------------------------------------------------------
+// Cambio de arma con animacion de guardado. El estado es POR JUGADOR (antes era
+// global: con 2 o mas jugadores se perdian los cambios y se bloqueaban disparos).
+// ---------------------------------------------------------------------------
+#define SWITCH_HOLSTER_TIME 0.65f
+static CBasePlayerItem *g_pPendingSwitchItem[33];
+static float g_flPendingSwitchTime[33];
+
+static int PendingSwitchSlot( CBasePlayer *pPlayer )
+{
+	int i = pPlayer->entindex();
+	if( i < 0 || i >= 33 )
+		i = 0;
+	return i;
+}
+
+static void ClearPendingSwitch( CBasePlayer *pPlayer )
+{
+	int i = PendingSwitchSlot( pPlayer );
+	g_pPendingSwitchItem[i] = NULL;
+	g_flPendingSwitchTime[i] = 0.0f;
+}
+
+// El arma sigue en el inventario? (evita usar un puntero a un arma ya borrada)
+static BOOL PlayerOwnsItem( CBasePlayer *pPlayer, CBasePlayerItem *pItem )
+{
+	for( int i = 0; i < MAX_ITEM_TYPES; i++ )
+	{
+		for( CBasePlayerItem *p = pPlayer->m_rgpPlayerItems[i]; p; p = p->m_pNext )
+		{
+			if( p == pItem )
+				return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+static void StartDelayedSwitch( CBasePlayer *pPlayer, CBasePlayerItem *pItem )
+{
+	int slot = PendingSwitchSlot( pPlayer );
+
+	// Ya se esta guardando un arma: solo cambia el destino (sin repetir animacion ni sonido)
+	if( g_pPendingSwitchItem[slot] )
+	{
+		g_pPendingSwitchItem[slot] = pItem;
+		return;
+	}
+
+	string_t oldViewModel = pPlayer->pev->viewmodel;
+	string_t oldWeaponModel = pPlayer->pev->weaponmodel;
+
+	pPlayer->m_pActiveItem->Holster();
+
+	pPlayer->pev->viewmodel = oldViewModel;
+	pPlayer->pev->weaponmodel = oldWeaponModel;
+
+	// Sonido de desequipar para TODAS las armas (CHAN_AUTO: no corta otros sonidos)
+	EMIT_SOUND( ENT( pPlayer->pev ), CHAN_AUTO, "common/desequipar.wav", 1.0f, ATTN_NORM );
+
+	// Mientras se guarda, el arma vieja no debe "despertar" ni poner su animacion idle.
+	// Cada arma pone su propio tiempo en Holster() (algunas 0.5s, menos que el cambio),
+	// asi que lo fijamos aqui por encima del tiempo de cambio.
+	pPlayer->m_flNextAttack = UTIL_WeaponTimeBase() + SWITCH_HOLSTER_TIME + 0.15f;
+	CBasePlayerWeapon *pOld = (CBasePlayerWeapon *)pPlayer->m_pActiveItem->GetWeaponPtr();
+	if( pOld )
+		pOld->m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 2.0f;
+
+	g_pPendingSwitchItem[slot] = pItem;
+	g_flPendingSwitchTime[slot] = gpGlobals->time + SWITCH_HOLSTER_TIME;
+}
+
 // Global Savedata for player
 TYPEDESCRIPTION	CBasePlayer::m_playerSaveData[] =
 {
@@ -836,6 +907,8 @@ void CBasePlayer::RemoveAllItems( BOOL removeSuit )
 {
 	int i;
 	CBasePlayerItem *pPendingItem;
+
+	ClearPendingSwitch( this );
 
 	if( m_pActiveItem )
 	{
@@ -2918,6 +2991,7 @@ ReturnSpot:
 
 void CBasePlayer::Spawn( void )
 {
+	ClearPendingSwitch( this );
 	m_flStartCharge = gpGlobals->time;
 	pev->classname = MAKE_STRING( "player" );
 	pev->health = 250;
@@ -3189,8 +3263,6 @@ void CBasePlayer::SelectNextItem( int iItem )
 	}
 }
 
-CBasePlayerItem *g_pPendingSwitchItem = NULL;
-float g_flPendingSwitchTime = 0.0f;
 void CBasePlayer::SelectItem( const char *pstr )
 {
 	if( !pstr )
@@ -3229,16 +3301,7 @@ void CBasePlayer::SelectItem( const char *pstr )
 
 	if ( m_pActiveItem )
 	{
-		string_t oldViewModel = pev->viewmodel;
-		string_t oldWeaponModel = pev->weaponmodel;
-
-		m_pActiveItem->Holster();
-
-		pev->viewmodel = oldViewModel;
-		pev->weaponmodel = oldWeaponModel;
-
-		g_pPendingSwitchItem = pItem;
-		g_flPendingSwitchTime = gpGlobals->time + 0.65f;
+		StartDelayedSwitch( this, pItem );
 		return;
 	}
 
@@ -3270,9 +3333,12 @@ void CBasePlayer::SelectLastItem( void )
 
 	ResetAutoaim();
 
-	// FIX, this needs to queue them up and delay
+	// Mismo cambio con animacion de guardado que SelectItem
 	if( m_pActiveItem )
-		m_pActiveItem->Holster();
+	{
+		StartDelayedSwitch( this, m_pLastItem );
+		return;
+	}
 
 	CBasePlayerItem *pTemp = m_pActiveItem;
 	m_pActiveItem = m_pLastItem;
@@ -3949,13 +4015,13 @@ Called every frame by the player PostThink
 */
 void CBasePlayer::ItemPostFrame()
 {
-	if ( g_pPendingSwitchItem && gpGlobals->time >= g_flPendingSwitchTime )
+	int iPend = PendingSwitchSlot( this );
+	if ( g_pPendingSwitchItem[iPend] && gpGlobals->time >= g_flPendingSwitchTime[iPend] )
 	{
-		CBasePlayerItem *pNextWeapon = g_pPendingSwitchItem;
-		g_pPendingSwitchItem = NULL;
-		g_flPendingSwitchTime = 0.0f;
+		CBasePlayerItem *pNextWeapon = g_pPendingSwitchItem[iPend];
+		ClearPendingSwitch( this );
 
-		if ( pNextWeapon && pNextWeapon->m_pPlayer == this && pNextWeapon->CanDeploy() )
+		if ( pev->deadflag == DEAD_NO && PlayerOwnsItem( this, pNextWeapon ) && pNextWeapon->CanDeploy() )
 		{
 			pev->viewmodel = 0;
 			pev->weaponmodel = 0;
@@ -3969,7 +4035,7 @@ void CBasePlayer::ItemPostFrame()
 		}
 		return;
 	}
-	else if ( g_pPendingSwitchItem )
+	else if ( g_pPendingSwitchItem[iPend] )
 	{
 		return;
 	}
@@ -4788,6 +4854,7 @@ BOOL CBasePlayer::HasPlayerItemFromID( int nID )
 //=========================================================
 BOOL CBasePlayer::SwitchWeapon( CBasePlayerItem *pWeapon ) 
 {
+	ClearPendingSwitch( this );
 	if( !pWeapon->CanDeploy() )
 	{
 		return FALSE;
