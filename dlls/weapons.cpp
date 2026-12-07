@@ -1066,7 +1066,7 @@ static int SeqLabelEquals( const char *a, const char *b )
 
 // Busca una animacion por nombre dentro del modelo de VISTA (v_*.mdl) y la guarda en cache.
 // LookupSequence() normal mira el modelo w_ del arma, que no tiene "holster".
-static int LookupViewModelSequence( const char *szModel, const char *szLabel )
+int LookupViewModelSequence( const char *szModel, const char *szLabel )
 {
 	struct seqcache_t { char model[64]; char label[16]; int seq; };
 	static seqcache_t cache[64];
