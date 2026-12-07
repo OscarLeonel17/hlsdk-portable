@@ -83,6 +83,9 @@ vec3_t cam_ofs;
 
 // In third person
 int cam_thirdperson;
+
+// Camara de muerte (la activa view.cpp cuando el jugador muere): hace que el motor dibuje el modelo del jugador
+int g_bDeathCam = 0;
 int cam_mousemove; //true if we are moving the cam with the mouse, False if not
 int iMouseInUse = 0;
 int cam_distancemove;
@@ -661,7 +664,7 @@ void CAM_EndDistance( void )
 
 int DLLEXPORT CL_IsThirdPerson( void )
 {
-	return ( cam_thirdperson ? 1 : 0 ) || ( g_iUser1 && ( g_iUser2 == gEngfuncs.GetLocalPlayer()->index ) );
+	return ( cam_thirdperson ? 1 : 0 ) || g_bDeathCam || ( g_iUser1 && ( g_iUser2 == gEngfuncs.GetLocalPlayer()->index ) );
 }
 
 // Definidos en view.cpp: camara sobre el hombro al usar armas en tercera persona
