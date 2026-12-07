@@ -350,14 +350,7 @@ void CGauss::StartFire( void )
 
 		if( !m_fPrimaryFire )
 		{
-			float flKnock = flDamage * 5.0f;
-
-			// En multijugador el empuje se limita al maximo original (200 * 5). Con el dano
-			// aumentado el empuje era enorme y la prediccion del cliente te "devolvia" al sitio.
-			if( g_pGameRules->IsMultiplayer() && flKnock > 1000.0f )
-				flKnock = 1000.0f;
-
-			m_pPlayer->pev->velocity = m_pPlayer->pev->velocity - gpGlobals->v_forward * flKnock;
+			m_pPlayer->pev->velocity = m_pPlayer->pev->velocity - gpGlobals->v_forward * flDamage * 5.0f;
 		}
 
 		if( !g_pGameRules->IsMultiplayer() )
