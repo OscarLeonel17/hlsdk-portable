@@ -405,20 +405,22 @@ void CCrowbar::WeaponIdle( void )
 			Vector vecEnd = vecSrc + gpGlobals->v_forward * 90.0f;
 
 			TraceResult tr;
+			memset( &tr, 0, sizeof( tr ) );
+			tr.flFraction = 1.0f;
 			UTIL_TraceLine( vecSrc, vecEnd, dont_ignore_monsters, ENT(m_pPlayer->pev), &tr );
 
+#if !CLIENT_DLL
 			if ( tr.flFraction >= 1.0f )
 			{
 				UTIL_TraceHull( vecSrc, vecEnd, dont_ignore_monsters, head_hull, ENT(m_pPlayer->pev), &tr );
-#if !CLIENT_DLL
 				if ( tr.flFraction < 1.0f )
 				{
 					CBaseEntity *pHit = CBaseEntity::Instance( tr.pHit );
 					if ( !pHit || pHit->IsBSPModel() )
 						FindHullIntersection( vecSrc, tr, VEC_DUCK_HULL_MIN, VEC_DUCK_HULL_MAX, m_pPlayer->edict() );
 				}
-#endif
 			}
+#endif
 
 			if ( tr.flFraction < 1.0f )
 			{
