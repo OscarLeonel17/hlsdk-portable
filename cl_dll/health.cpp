@@ -25,6 +25,8 @@
 #include "hud.h"
 #include "cl_util.h"
 #include "parsemsg.h"
+#include "const.h"
+#include "triangleapi.h"
 #include <string.h>
 
 #include "mobility_int.h"
@@ -64,6 +66,9 @@ int CHudHealth::Init( void )
 	m_fAttackFront = m_fAttackRear = m_fAttackRight = m_fAttackLeft = 0;
 	giDmgHeight = 0;
 	giDmgWidth = 0;
+	m_hBloodSprite = 0;
+	m_flLowHealthBlur = 0.0f;
+	m_flDamageBlood = 0.0f;
 
 	memset( m_dmg, 0, sizeof(DAMAGE_IMAGE) * NUM_DMG_TYPES );
 
@@ -75,6 +80,8 @@ void CHudHealth::Reset( void )
 {
 	// make sure the pain compass is cleared when the player respawns
 	m_fAttackFront = m_fAttackRear = m_fAttackRight = m_fAttackLeft = 0;
+	m_flLowHealthBlur = 0.0f;
+	m_flDamageBlood = 0.0f;
 
 	// force all the flashing damage icons to expire
 	m_bitsDamage = 0;
@@ -87,6 +94,7 @@ void CHudHealth::Reset( void )
 int CHudHealth::VidInit( void )
 {
 	m_hSprite = 0;
+	m_hBloodSprite = SPR_Load( "sprites/blood_screen.spr" );
 
 	m_HUD_dmg_bio = gHUD.GetSpriteIndex( "dmg_bio" ) + 1;
 	m_HUD_cross = gHUD.GetSpriteIndex( "cross" );
@@ -135,6 +143,9 @@ int CHudHealth::MsgFunc_Damage( const char *pszName, int iSize, void *pbuf )
 	{
 		CalcDamageDirection( vecFrom );
 
+		if( damageTaken > 0 && m_iHealth > 0 )
+			m_flDamageBlood = 1.0f;
+
                 if( gMobileEngfuncs && damageTaken > 0 )
                 {
 			float time = damageTaken * 4.0f;
@@ -177,11 +188,85 @@ void CHudHealth::GetPainColor( int &r, int &g, int &b )
 #endif
 }
 
+void CHudHealth::DrawLowHealthEffects( void )
+{
+	// Si murio, apaga todo al instante para no tapar la camara de muerte
+	if( m_iHealth <= 0 )
+	{
+		m_flLowHealthBlur = 0.0f;
+		m_flDamageBlood = 0.0f;
+		return;
+	}
+
+	float flDt = (float)gHUD.m_flTimeDelta;
+	if( flDt < 0.0f )
+		flDt = 0.0f;
+
+	// 1. Nivel de poca vida: 1.0 en <= 10 HP, baja suave hasta 0.0 en >= 35 HP
+	float flTargetLow = 0.0f;
+	if( m_iHealth <= 10 )
+		flTargetLow = 1.0f;
+	else if( m_iHealth < 35 )
+		flTargetLow = ( 35.0f - (float)m_iHealth ) / 25.0f;
+
+	m_flLowHealthBlur += ( flTargetLow - m_flLowHealthBlur ) * Q_min( flDt * 5.0f, 1.0f );
+	if( m_flLowHealthBlur < 0.005f )
+		m_flLowHealthBlur = 0.0f;
+
+	// 2. Destello de sangre al recibir daño (dura ~0.75 segundos)
+	if( m_flDamageBlood > 0.0f )
+	{
+		m_flDamageBlood -= flDt / 0.75f;
+		if( m_flDamageBlood < 0.0f )
+			m_flDamageBlood = 0.0f;
+	}
+
+	// 3. Efecto gris gradual en pantalla (10 HP = maximo, 35+ HP = normal)
+	if( m_flLowHealthBlur > 0.005f )
+	{
+		int iGrayAlpha = (int)( m_flLowHealthBlur * 135.0f );
+		gEngfuncs.pfnFillRGBABlend( 0, 0, ScreenWidth, ScreenHeight, 95, 95, 100, iGrayAlpha );
+	}
+
+	// 4. Bordes de sangre con tu sprite (por daño reciente o vida < 35)
+	float flBloodAlpha = Q_max( m_flLowHealthBlur, m_flDamageBlood );
+	if( flBloodAlpha > 0.005f && m_hBloodSprite )
+	{
+		struct model_s *pModel = (struct model_s *)gEngfuncs.GetSpritePointer( m_hBloodSprite );
+		if( pModel && gEngfuncs.pTriAPI->SpriteTexture( pModel, 0 ) )
+		{
+			gEngfuncs.pTriAPI->RenderMode( kRenderTransTexture );
+			gEngfuncs.pTriAPI->CullFace( TRI_NONE );
+			gEngfuncs.pTriAPI->Color4f( 1.0f, 1.0f, 1.0f, flBloodAlpha );
+
+			gEngfuncs.pTriAPI->Begin( TRI_QUADS );
+				gEngfuncs.pTriAPI->TexCoord2f( 0.0f, 0.0f );
+				gEngfuncs.pTriAPI->Vertex3f( 0.0f, 0.0f, 0.0f );
+
+				gEngfuncs.pTriAPI->TexCoord2f( 1.0f, 0.0f );
+				gEngfuncs.pTriAPI->Vertex3f( (float)ScreenWidth, 0.0f, 0.0f );
+
+				gEngfuncs.pTriAPI->TexCoord2f( 1.0f, 1.0f );
+				gEngfuncs.pTriAPI->Vertex3f( (float)ScreenWidth, (float)ScreenHeight, 0.0f );
+
+				gEngfuncs.pTriAPI->TexCoord2f( 0.0f, 1.0f );
+				gEngfuncs.pTriAPI->Vertex3f( 0.0f, (float)ScreenHeight, 0.0f );
+			gEngfuncs.pTriAPI->End();
+
+			gEngfuncs.pTriAPI->RenderMode( kRenderNormal );
+			gEngfuncs.pTriAPI->CullFace( TRI_FRONT );
+		}
+	}
+}
+
 int CHudHealth::Draw( float flTime )
 {
 	int r, g, b;
 	int a = 0, x, y;
 	int HealthWidth;
+
+	if( !gEngfuncs.IsSpectateOnly() )
+		DrawLowHealthEffects();
 
 	if( ( gHUD.m_iHideHUDDisplay & HIDEHUD_HEALTH ) || gEngfuncs.IsSpectateOnly() )
 		return 1;
