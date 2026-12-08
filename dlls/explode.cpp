@@ -25,6 +25,8 @@
 #include "decals.h"
 #include "explode.h"
 
+extern void ExplosionCameraShake( const Vector &vecSrc, float flRadius );
+
 // Spark Shower
 class CShower : public CBaseEntity
 {
@@ -210,10 +212,15 @@ void CEnvExplosion::Use( CBaseEntity *pActivator, CBaseEntity *pCaller, USE_TYPE
 		MESSAGE_END();
 	}
 
-	// do damage
+	// do damage (y sacudida en RadiusDamage; si es solo visual sin daño, sacude igual)
 	if( !( pev->spawnflags & SF_ENVEXPLOSION_NODAMAGE ) )
 	{
 		RadiusDamage( pev, pev, m_iMagnitude, CLASS_NONE, DMG_BLAST );
+	}
+	else
+	{
+		float flRadius = ( m_iMagnitude > 0 ) ? ( m_iMagnitude * 2.5f ) : 250.0f;
+		ExplosionCameraShake( pev->origin, flRadius );
 	}
 
 	SetThink( &CEnvExplosion::Smoke );
