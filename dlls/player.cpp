@@ -103,6 +103,8 @@ static void ClearPendingSwitch( CBasePlayer *pPlayer )
 static BOOL  g_bPlayerSprinting[33];
 static BOOL  g_bPlayerRegening[33];
 static float g_flSprintArmorCarry[33];
+static float g_flPlayerNextBreathe[33];
+static BOOL  g_bPlayerWasLowHP[33];
 static float g_flSprintLastTick[33];
 static float g_flPlayerLastDamage[33];
 static float g_flPlayerNextRegen[33];
@@ -134,6 +136,9 @@ void Player_OnCheckpointRespawn( CBasePlayer *pPlayer )
 	pPlayer->m_flNextAttack = UTIL_WeaponTimeBase() + 3.00f;
 }
 static void ResetSprintAndRegen( CBasePlayer *pPlayer )
+    g_flPlayerNextBreathe[slot] = 0.0f;
+	g_bPlayerWasLowHP[slot] = FALSE;
+	STOP_SOUND( ENT( pPlayer->pev ), CHAN_STATIC, "player/breathe2.wav" );
 
 {
 	int slot = PendingSwitchSlot( pPlayer );
@@ -227,6 +232,26 @@ static void UpdateSprintAndRegen( CBasePlayer *pPlayer )
 				g_flPlayerNextRegen[slot] = flNow + REGEN_TICK_INTERVAL;
 			}
 		}
+	}
+	// 3. Respiracion agitada con poca vida (<= 35 HP) y suspiro de alivio al pasar de 35 HP
+	if( pPlayer->pev->health > 0.0f && pPlayer->pev->health <= 35.0f )
+	{
+		g_bPlayerWasLowHP[slot] = TRUE;
+		if( flNow >= g_flPlayerNextBreathe[slot] )
+		{
+			float flInterval = ( pPlayer->pev->health <= 10.0f ) ? 1.05f : 1.30f;
+			int iPitch = ( pPlayer->pev->health <= 10.0f ) ? 108 : 102;
+			STOP_SOUND( ENT( pPlayer->pev ), CHAN_STATIC, "player/breathe2.wav" );
+			EMIT_SOUND_DYN( ENT( pPlayer->pev ), CHAN_STATIC, "player/breathe2.wav", 0.65f, ATTN_NORM, 0, iPitch );
+			g_flPlayerNextBreathe[slot] = flNow + flInterval;
+		}
+	}
+	else if( g_bPlayerWasLowHP[slot] && pPlayer->pev->health > 35.0f && flNow >= g_flPlayerNextBreathe[slot] )
+	{
+		g_bPlayerWasLowHP[slot] = FALSE;
+		STOP_SOUND( ENT( pPlayer->pev ), CHAN_STATIC, "player/breathe2.wav" );
+		EMIT_SOUND_DYN( ENT( pPlayer->pev ), CHAN_STATIC, "player/breathe2.wav", 0.70f, ATTN_NORM, 0, 84 );
+		g_flPlayerNextBreathe[slot] = flNow + 1.50f;
 	}
 }
 // El arma sigue en el inventario? (evita usar un puntero a un arma ya borrada)
@@ -898,6 +923,24 @@ int CBasePlayer::TakeDamage( entvars_t *pevInflictor, entvars_t *pevAttacker, fl
 			SetSuitUpdate( "!HEV_HLTH1", FALSE, SUIT_NEXT_IN_10MIN );	// health dropping
 	}
 
+// Efecto tinnitus + golpe visual por explosion muy cercana (solo si sigue vivo)
+	if( fTookDamage && pev->health > 0.0f && ( bitsDamageType & DMG_BLAST ) && m_lastDamageAmount >= 15 && pevInflictor != NULL )
+	{
+		CBaseEntity *pInflictor = CBaseEntity::Instance( pevInflictor );
+		Vector vecBlastOrg = pInflictor ? pInflictor->Center() : pevInflictor->origin;
+		float flBlastDist = ( vecBlastOrg - pev->origin ).Length();
+
+		if( flBlastDist <= 140.0f )
+		{
+			STOP_SOUND( ENT( pev ), CHAN_STATIC, "player/tinnitus.wav" );
+			EMIT_SOUND( ENT( pev ), CHAN_STATIC, "player/tinnitus.wav", 0.55f, ATTN_NONE );
+			UTIL_ScreenFade( this, Vector( 255, 240, 220 ), 0.65f, 0.08f, 95, FFADE_IN );
+			UTIL_ScreenShake( pev->origin, 8.0f, 120.0f, 1.2f, 256.0f );
+			pev->punchangle.x = -5.0f;
+			pev->punchangle.z = RANDOM_LONG( 0, 1 ) ? 4.0f : -4.0f;
+		}
+	}
+
 	return fTookDamage;
 }
 
@@ -1144,6 +1187,7 @@ void CBasePlayer::Killed( entvars_t *pevAttacker, int iGib )
 {
 	CSound *pSound;
 	ResetSprintAndRegen( this );
+	STOP_SOUND( ENT( pev ), CHAN_STATIC, "player/tinnitus.wav" );
 	EMIT_SOUND( ENT( pev ), CHAN_STREAM, "player/gordon/gameover.wav", 1.0f, ATTN_NONE );
 
 	// Holster weapon immediately, to allow it to cleanup
@@ -3163,6 +3207,7 @@ void CBasePlayer::Spawn( void )
 {
 	ClearPendingSwitch( this );
 	ResetSprintAndRegen( this );
+	STOP_SOUND( ENT( pev ), CHAN_STATIC, "player/tinnitus.wav" );
 	STOP_SOUND( ENT( pev ), CHAN_STREAM, "player/gordon/gameover.wav" );
 	m_flStartCharge = gpGlobals->time;
 	pev->classname = MAKE_STRING( "player" );
@@ -3310,8 +3355,11 @@ void CBasePlayer::Precache( void )
 
 	m_flFlashLightTime = 1;
 	PRECACHE_SOUND( "player/gordon/gameover.wav" );
+	PRECACHE_SOUND( "player/tinnitus.wav" );
 	PRECACHE_SOUND( "misc/respawn_turn.wav" );
 	PRECACHE_SOUND( "misc/respawn_zoom.wav" );
+	PRECACHE_SOUND( "gordon/armor_empty.wav");
+	PRECACHE_SOUND( "player/breathe2.wav" );
 
 	m_iTrain |= TRAIN_NEW;
 
