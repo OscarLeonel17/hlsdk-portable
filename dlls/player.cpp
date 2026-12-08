@@ -137,6 +137,9 @@ void Player_OnCheckpointRespawn( CBasePlayer *pPlayer )
 }
 static void ResetSprintAndRegen( CBasePlayer *pPlayer )
 {
+	if( !pPlayer )
+		return;
+
 	int slot = PendingSwitchSlot( pPlayer );
 	g_bPlayerSprinting[slot] = FALSE;
 	g_bPlayerRegening[slot] = FALSE;
@@ -144,12 +147,12 @@ static void ResetSprintAndRegen( CBasePlayer *pPlayer )
 	g_flSprintLastTick[slot] = gpGlobals->time;
 	g_flPlayerLastDamage[slot] = 0.0f;
 	g_flPlayerNextRegen[slot] = 0.0f;
+	g_flPlayerNextBreathe[slot] = 0.0f;
+	g_bPlayerWasLowHP[slot] = FALSE;
+	STOP_SOUND( ENT( pPlayer->pev ), CHAN_STATIC, "player/breathe1.wav" );
 	pPlayer->pev->maxspeed = 0.0f;
 	g_flRespawnUnfreezeTime[slot] = 0.0f;
 	pPlayer->EnableControl( TRUE );
-	g_flPlayerNextBreathe[slot] = 0.0f;
-	g_bPlayerWasLowHP[slot] = FALSE;
-	STOP_SOUND( ENT( pPlayer->pev ), CHAN_STATIC, "player/breathe2.wav" );
 }
 
 static void UpdateSprintAndRegen( CBasePlayer *pPlayer )
@@ -232,25 +235,26 @@ static void UpdateSprintAndRegen( CBasePlayer *pPlayer )
 			}
 		}
 	}
-	// 3. Respiracion agitada con poca vida (<= 35 HP) y suspiro de alivio al pasar de 35 HP
-	if( pPlayer->pev->health > 0.0f && pPlayer->pev->health <= 35.0f )
+	// 3. Respiracion con poca vida (< 35 HP), audio de 7 segundos sin loop infinito
+	if( pPlayer->pev->health > 0.0f && pPlayer->pev->health < 35.0f )
 	{
-		g_bPlayerWasLowHP[slot] = TRUE;
 		if( flNow >= g_flPlayerNextBreathe[slot] )
 		{
-			float flInterval = ( pPlayer->pev->health <= 10.0f ) ? 1.05f : 1.30f;
-			int iPitch = ( pPlayer->pev->health <= 10.0f ) ? 108 : 102;
-			STOP_SOUND( ENT( pPlayer->pev ), CHAN_STATIC, "player/breathe2.wav" );
-			EMIT_SOUND_DYN( ENT( pPlayer->pev ), CHAN_STATIC, "player/breathe2.wav", 0.65f, ATTN_NORM, 0, iPitch );
-			g_flPlayerNextBreathe[slot] = flNow + flInterval;
+			STOP_SOUND( ENT( pPlayer->pev ), CHAN_STATIC, "player/breathe1.wav" );
+			EMIT_SOUND_DYN( ENT( pPlayer->pev ), CHAN_STATIC, "player/breathe1.wav", 0.65f, ATTN_NORM, 0, PITCH_NORM );
+			g_flPlayerNextBreathe[slot] = flNow + 7.0f;
+			g_bPlayerWasLowHP[slot] = TRUE;
 		}
 	}
-	else if( g_bPlayerWasLowHP[slot] && pPlayer->pev->health > 35.0f && flNow >= g_flPlayerNextBreathe[slot] )
+	else if( g_bPlayerWasLowHP[slot] )
 	{
-		g_bPlayerWasLowHP[slot] = FALSE;
-		STOP_SOUND( ENT( pPlayer->pev ), CHAN_STATIC, "player/breathe2.wav" );
-		EMIT_SOUND_DYN( ENT( pPlayer->pev ), CHAN_STATIC, "player/breathe2.wav", 0.70f, ATTN_NORM, 0, 84 );
-		g_flPlayerNextBreathe[slot] = flNow + 1.50f;
+		// Al llegar a 35+ HP no lo vuelve a disparar; espera a que acaben los 7s y lo detiene por seguridad
+		if( flNow >= g_flPlayerNextBreathe[slot] )
+		{
+			STOP_SOUND( ENT( pPlayer->pev ), CHAN_STATIC, "player/breathe1.wav" );
+			g_bPlayerWasLowHP[slot] = FALSE;
+			g_flPlayerNextBreathe[slot] = 0.0f;
+		}
 	}
 }
 // El arma sigue en el inventario? (evita usar un puntero a un arma ya borrada)
@@ -3358,7 +3362,7 @@ void CBasePlayer::Precache( void )
 	PRECACHE_SOUND( "misc/respawn_turn.wav" );
 	PRECACHE_SOUND( "misc/respawn_zoom.wav" );
 	PRECACHE_SOUND( "gordon/armor_empty.wav");
-	PRECACHE_SOUND( "player/breathe2.wav" );
+	PRECACHE_SOUND( "player/breathe1.wav" );
 
 	m_iTrain |= TRAIN_NEW;
 
@@ -3455,9 +3459,15 @@ int CBasePlayer::Restore( CRestore &restore )
 
 int slot = PendingSwitchSlot( this );
 	g_bPlayerSprinting[slot] = FALSE;
+	g_bPlayerRegening[slot] = FALSE;
 	g_flSprintArmorCarry[slot] = 0.0f;
 	g_flSprintLastTick[slot] = gpGlobals->time;
+	g_flPlayerLastDamage[slot] = 0.0f;
+	g_flPlayerNextRegen[slot] = 0.0f;
+	g_flPlayerNextBreathe[slot] = 0.0f;
+	g_bPlayerWasLowHP[slot] = FALSE;
 	g_flRespawnUnfreezeTime[slot] = 0.0f;
+	STOP_SOUND( ENT( pev ), CHAN_STATIC, "player/breathe1.wav" );
 
 	return status;
 }
