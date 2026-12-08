@@ -72,7 +72,7 @@ extern CGraph WorldGraph;
 // global: con 2 o mas jugadores se perdian los cambios y se bloqueaban disparos).
 // ---------------------------------------------------------------------------
 extern int LookupViewModelSequence( const char *szModel, const char *szLabel );
-#define SWITCH_HOLSTER_TIME 0.75f
+#define SWITCH_HOLSTER_TIME 0.65f
 static CBasePlayerItem *g_pPendingSwitchItem[33];
 static float g_flPendingSwitchTime[33];
 
