@@ -55,6 +55,7 @@ extern cvar_t multibyte_only;
 extern int g_teamplay;
 
 void LinkUserMessages( void );
+extern void Player_SetSprinting( CBasePlayer *pPlayer, BOOL bSprinting );
 
 /*
  * used by kill command and disconnect command
@@ -451,7 +452,7 @@ void Host_Say( edict_t *pEntity, int teamonly )
 			STRING( pEntity->v.netname ), 
 			GETPLAYERUSERID( pEntity ),
 			GETPLAYERAUTHID( pEntity ),
-			GETPLAYERUSERID( pEntity ),
+			GETPLAYERUSERID( pEntity ), 
 			temp,
 			p );
 	}
@@ -600,6 +601,15 @@ void ClientCommand( edict_t *pEntity )
 
 		if( pPlayer->IsObserver() )
 			pPlayer->Observer_FindNextPlayer( atoi( CMD_ARGV( 1 ) ) ? true : false );
+	}
+	else if( FStrEq( pcmd, "_sv_sprint" ) )
+	{
+		CBasePlayer *pPlayer = GetClassPtr( (CBasePlayer *)pev );
+		if( pPlayer )
+		{
+			BOOL bSprint = ( CMD_ARGC() > 1 && atoi( CMD_ARGV( 1 ) ) != 0 ) ? TRUE : FALSE;
+			Player_SetSprinting( pPlayer, bSprint );
+		}
 	}
 	else if( g_pGameRules->ClientCommand( GetClassPtr( (CBasePlayer *)pev ), pcmd ) )
 	{
