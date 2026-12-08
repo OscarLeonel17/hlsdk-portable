@@ -580,6 +580,31 @@ void CBaseMonster::Killed( entvars_t *pevAttacker, int iGib )
 		{
 			EMIT_SOUND_DYN( ENT(pevAttacker), CHAN_STATIC, "misc/critical357.wav", 1.0, ATTN_NONE, 0, PITCH_NORM );
 		}
+
+		// Headshot letal a cualquier NPC: sonido + destello blanco rapido estilo GTA V + texto en pantalla
+		if ( ( pev->flags & FL_MONSTER ) && m_LastHitGroup == HITGROUP_HEAD )
+		{
+			EMIT_SOUND_DYN( ENT(pevAttacker), CHAN_AUTO, "misc/headshot.wav", 1.0, ATTN_NONE, 0, PITCH_NORM );
+
+			if ( pPlayer )
+			{
+				UTIL_ScreenFade( pPlayer, Vector( 255, 255, 255 ), 0.18f, 0.02f, 85, FFADE_IN );
+
+				hudtextparms_t textparms;
+				memset( &textparms, 0, sizeof( textparms ) );
+				textparms.x = -1.0f;
+				textparms.y = 0.38f;
+				textparms.effect = 0;
+				textparms.r1 = 255; textparms.g1 = 255; textparms.b1 = 255; textparms.a1 = 255;
+				textparms.r2 = 255; textparms.g2 = 220; textparms.b2 = 120; textparms.a2 = 255;
+				textparms.fadeinTime = 0.05f;
+				textparms.fadeoutTime = 0.35f;
+				textparms.holdTime = 0.65f;
+				textparms.fxTime = 0.25f;
+				textparms.channel = 2;
+				UTIL_HudMessage( pPlayer, textparms, "BUEN TIRO!" );
+			}
+		}
 	}
 
 	Remember( bits_MEMORY_KILLED );
