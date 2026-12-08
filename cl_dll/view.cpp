@@ -76,6 +76,22 @@ cvar_t *cl_deathcam_dist;   // distancia final de la camara
 cvar_t *cl_deathcam_pitch;  // inclinacion (grados, positivo = mira hacia abajo)
 cvar_t *cl_deathcam_speed;  // velocidad de giro lento alrededor del cuerpo (grados/seg)
 cvar_t *cl_deathcam_side;   // angulo inicial respecto a hacia donde miraba (180 = de frente)
+cvar_t *cl_respawncam;      // 1 = animacion cinematica de tercera a primera persona al respawnear
+
+static bool  g_bRespawnCamPending = false;
+static float g_flRespawnCamStart = -1.0f;
+static float g_flRespawnCamYaw = 0.0f;
+static int   g_iRespawnCamSoundStage = 0;
+
+void Cmd_RespawnCam( void )
+{
+	if ( cl_respawncam && cl_respawncam->value <= 0.0f )
+		return;
+
+	g_bRespawnCamPending = true;
+	g_flRespawnCamStart = -1.0f;
+	g_iRespawnCamSoundStage = 0;
+}
 
 #define	CAM_MODE_RELAX		1
 #define CAM_MODE_FOCUS		2
@@ -114,7 +130,6 @@ cvar_t *cl_weapon_jump;     // Peso del arma y camara al saltar/caer (def: 1.0)
 cvar_t *cl_weapon_walkbob;  // Vaiven en arco al caminar/correr estilo BF3/GMod (def: 1.0)
 cvar_t *cl_cam_tilt;        // Movimiento sutil de camara del jugador al caminar/strafe (def: 1.0)
 
-// === SISTEMA DE APUNTADO (IRON SIGHT) Y SUPERCORRER ===
 // === SISTEMA DE APUNTADO (IRON SIGHT) Y SUPERCORRER ===
 cvar_t *cl_ironsight_fov;
 cvar_t *cl_sprint_fov;
@@ -258,6 +273,7 @@ void Cmd_MiraToggle( void )
 	{
 		g_bSprinting = false;
 		gEngfuncs.pfnClientCmd( "-supercorrer\n" );
+		gEngfuncs.pfnServerCmd( "_sv_sprint 0\n" );
 	}
 
 	// Recuerda con que arma empezaste a apuntar (para salir de la mira si la cambias)
@@ -280,11 +296,13 @@ void Cmd_SprintStart( void )
 		V_SetAiming( false, false );
 	}
 	g_bSprinting = true;
+	gEngfuncs.pfnServerCmd( "_sv_sprint 1\n" );
 }
 
 void Cmd_SprintStop( void )
 {
 	g_bSprinting = false;
+	gEngfuncs.pfnServerCmd( "_sv_sprint 0\n" );
 }
 
 cvar_t	v_iyaw_cycle		= {"v_iyaw_cycle", "2", 0, 2};
@@ -594,7 +612,7 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 
 	view = gEngfuncs.GetViewModel();
 
-	// === CAMARA DE MUERTE: estado ===
+	// === CAMARA DE MUERTE Y RESPAWN: estado ===
 	static bool  s_bWasDead = false;
 	static float s_flDeathStart = 0.0f;
 	static float s_flDeathYaw = 0.0f;
@@ -606,14 +624,38 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 		s_flDeathYaw = dead_viewangles[YAW];
 	}
 	s_bWasDead = bDeathCam;
-	g_bDeathCam = bDeathCam ? 1 : 0;
 
-	// Si el jugador muere, desactiva el apuntado y el sprint
+	// Si el jugador muere, desactiva el apuntado, el sprint y cualquier respawn cam pendiente
 	if ( pparams->health <= 0 )
 	{
 		V_SetAiming( false, true );
-		g_bSprinting = false;
+		if ( g_bSprinting )
+		{
+			g_bSprinting = false;
+			gEngfuncs.pfnServerCmd( "_sv_sprint 0\n" );
+		}
+		g_bRespawnCamPending = false;
+		g_flRespawnCamStart = -1.0f;
 	}
+	else if ( g_bRespawnCamPending && !gEngfuncs.IsSpectateOnly() )
+	{
+		g_bRespawnCamPending = false;
+		g_flRespawnCamStart = pparams->time;
+		g_flRespawnCamYaw = pparams->cl_viewangles[YAW];
+		g_iRespawnCamSoundStage = 0;
+	}
+
+	const float flRespawnTotal = 6.60f;
+	float flRespawnElapsed = ( g_flRespawnCamStart >= 0.0f ) ? ( pparams->time - g_flRespawnCamStart ) : -1.0f;
+	if ( flRespawnElapsed < 0.0f || flRespawnElapsed >= flRespawnTotal || pparams->health <= 0 || gEngfuncs.IsSpectateOnly() )
+	{
+		if ( flRespawnElapsed >= flRespawnTotal )
+			g_flRespawnCamStart = -1.0f;
+	}
+	bool bRespawnCam = ( g_flRespawnCamStart >= 0.0f && !bDeathCam && pparams->health > 0 && !gEngfuncs.IsSpectateOnly() );
+	bool bHideBodyInHead = ( bRespawnCam && flRespawnElapsed > 6.45f );
+
+	g_bDeathCam = ( bDeathCam || ( bRespawnCam && !bHideBodyInHead ) ) ? 1 : 0;
 
 	vec3_t vecAimOffset, vecAimAngles;
 	static vec3_t vecLastAimOffset( 0, 0, 0 ), vecLastAimAngles( 0, 0, 0 );
@@ -787,7 +829,7 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 		}
 	}
 
-	if( CL_IsThirdPerson() && !bDeathCam )
+	if( CL_IsThirdPerson() && !bDeathCam && !bRespawnCam )
 	{
 		vec3_t ofs;
 
@@ -843,6 +885,8 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 		g_bTPAimOn = false;
 	}
 
+	float flRespawnZoomFrac = 0.0f;
+
 	if( bDeathCam )
 	{
 		// Camara cinematografica: empieza de frente/lateral al cuerpo y se aleja girando despacio
@@ -866,6 +910,90 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 		camAngles[ROLL]  = 0.0f;
 
 		V_GetChaseOrigin( camAngles, focus, flDist * ( 0.4f + 0.6f * blend ), pparams->vieworg );
+
+		VectorCopy( camAngles, pparams->viewangles );
+		VectorCopy( camAngles, angles );
+		AngleVectors( camAngles, pparams->forward, pparams->right, pparams->up );
+	}
+	else if( bRespawnCam )
+	{
+		// Animacion de respawn (6.60s total):
+		// 0.00 - 2.00s: Tercera persona enfocando al personaje desde otra perspectiva (2s)
+		// 2.00 - 2.60s: Giro rapido hacia la espalda + misc/respawn_turn.wav
+		// 2.60 - 4.60s: Quieta mirando la espalda (2s)
+		// 4.60 - 6.60s: Zoom directo hacia la cabeza + misc/respawn_zoom.wav -> primera persona (2s)
+		float t = flRespawnElapsed;
+
+		vec3_t bodyFocus, headFocus;
+		VectorCopy( pparams->simorg, bodyFocus );
+		bodyFocus[2] += 18.0f;
+		VectorCopy( pparams->simorg, headFocus );
+		VectorAdd( headFocus, pparams->viewheight, headFocus );
+
+		if( t < 2.00f )
+		{
+			camAngles[PITCH] = 14.0f;
+			camAngles[YAW]   = g_flRespawnCamYaw + 155.0f;
+			camAngles[ROLL]  = 0.0f;
+			V_GetChaseOrigin( camAngles, bodyFocus, 92.0f, pparams->vieworg );
+		}
+		else if( t < 2.60f )
+		{
+			if( g_iRespawnCamSoundStage < 1 )
+			{
+				g_iRespawnCamSoundStage = 1;
+				gEngfuncs.pfnPlaySoundByName( "misc/respawn_turn.wav", 1.0f );
+			}
+
+			float f = ( t - 2.00f ) / 0.60f;
+			f = f * f * ( 3.0f - 2.0f * f );
+
+			camAngles[PITCH] = 14.0f + ( 10.0f - 14.0f ) * f;
+			camAngles[YAW]   = g_flRespawnCamYaw + 155.0f * ( 1.0f - f );
+			camAngles[ROLL]  = 0.0f;
+
+			float flDist = 92.0f + ( 72.0f - 92.0f ) * f;
+			V_GetChaseOrigin( camAngles, bodyFocus, flDist, pparams->vieworg );
+		}
+		else if( t < 4.60f )
+		{
+			camAngles[PITCH] = 10.0f;
+			camAngles[YAW]   = g_flRespawnCamYaw;
+			camAngles[ROLL]  = 0.0f;
+			V_GetChaseOrigin( camAngles, bodyFocus, 72.0f, pparams->vieworg );
+		}
+		else
+		{
+			if( g_iRespawnCamSoundStage < 2 )
+			{
+				g_iRespawnCamSoundStage = 2;
+				gEngfuncs.pfnPlaySoundByName( "misc/respawn_zoom.wav", 1.0f );
+			}
+
+			float z = ( t - 4.60f ) / 2.00f;
+			if( z > 1.0f ) z = 1.0f;
+			z = z * z * ( 3.0f - 2.0f * z );
+			flRespawnZoomFrac = z;
+
+			vec3_t backAngles, vecBackPos;
+			backAngles[PITCH] = 10.0f;
+			backAngles[YAW]   = g_flRespawnCamYaw;
+			backAngles[ROLL]  = 0.0f;
+			V_GetChaseOrigin( backAngles, bodyFocus, 72.0f, vecBackPos );
+
+			for( i = 0; i < 3; i++ )
+			{
+				pparams->vieworg[i] = vecBackPos[i] + ( headFocus[i] - vecBackPos[i] ) * z;
+			}
+
+			float dYaw = pparams->cl_viewangles[YAW] - backAngles[YAW];
+			while( dYaw > 180.0f ) dYaw -= 360.0f;
+			while( dYaw < -180.0f ) dYaw += 360.0f;
+
+			camAngles[PITCH] = backAngles[PITCH] + ( pparams->cl_viewangles[PITCH] - backAngles[PITCH] ) * z;
+			camAngles[YAW]   = backAngles[YAW] + dYaw * z;
+			camAngles[ROLL]  = 0.0f;
+		}
 
 		VectorCopy( camAngles, pparams->viewangles );
 		VectorCopy( camAngles, angles );
@@ -1146,7 +1274,9 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 	}
 
 	float flTargetFOV = flBaseFOV;
-	if ( g_bAiming )
+	if ( flRespawnZoomFrac > 0.0f )
+		flTargetFOV = flBaseFOV - 6.0f * sin( flRespawnZoomFrac * M_PI_F );
+	else if ( g_bAiming )
 		flTargetFOV = cl_ironsight_fov ? cl_ironsight_fov->value : 85.0f;
 	else if ( g_bSprinting )
 		flTargetFOV = cl_sprint_fov ? cl_sprint_fov->value : 104.0f;
@@ -1874,14 +2004,16 @@ void V_Init( void )
 	cl_tpaim_x         = gEngfuncs.pfnRegisterVariable( "cl_tpaim_x", "18", FCVAR_ARCHIVE );
 	cl_tpaim_z         = gEngfuncs.pfnRegisterVariable( "cl_tpaim_z", "4", FCVAR_ARCHIVE );
 
-	// Camara de muerte en tercera persona
+	// Camara de muerte y respawn en tercera persona
 	cl_deathcam        = gEngfuncs.pfnRegisterVariable( "cl_deathcam", "1", FCVAR_ARCHIVE );
 	cl_deathcam_dist   = gEngfuncs.pfnRegisterVariable( "cl_deathcam_dist", "110", FCVAR_ARCHIVE );
 	cl_deathcam_pitch  = gEngfuncs.pfnRegisterVariable( "cl_deathcam_pitch", "25", FCVAR_ARCHIVE );
 	cl_deathcam_speed  = gEngfuncs.pfnRegisterVariable( "cl_deathcam_speed", "12", FCVAR_ARCHIVE );
 	cl_deathcam_side   = gEngfuncs.pfnRegisterVariable( "cl_deathcam_side", "140", FCVAR_ARCHIVE );
+	cl_respawncam      = gEngfuncs.pfnRegisterVariable( "cl_respawncam", "1", FCVAR_ARCHIVE );
 
 	gEngfuncs.pfnAddCommand( "_mira_toggle", Cmd_MiraToggle );
 	gEngfuncs.pfnAddCommand( "_sprint_on", Cmd_SprintStart );
 	gEngfuncs.pfnAddCommand( "_sprint_off", Cmd_SprintStop );
+	gEngfuncs.pfnAddCommand( "_respawncam", Cmd_RespawnCam );
 }
