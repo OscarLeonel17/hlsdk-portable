@@ -136,10 +136,6 @@ void Player_OnCheckpointRespawn( CBasePlayer *pPlayer )
 	pPlayer->m_flNextAttack = UTIL_WeaponTimeBase() + 3.00f;
 }
 static void ResetSprintAndRegen( CBasePlayer *pPlayer )
-    g_flPlayerNextBreathe[slot] = 0.0f;
-	g_bPlayerWasLowHP[slot] = FALSE;
-	STOP_SOUND( ENT( pPlayer->pev ), CHAN_STATIC, "player/breathe2.wav" );
-
 {
 	int slot = PendingSwitchSlot( pPlayer );
 	g_bPlayerSprinting[slot] = FALSE;
@@ -151,6 +147,9 @@ static void ResetSprintAndRegen( CBasePlayer *pPlayer )
 	pPlayer->pev->maxspeed = 0.0f;
 	g_flRespawnUnfreezeTime[slot] = 0.0f;
 	pPlayer->EnableControl( TRUE );
+	g_flPlayerNextBreathe[slot] = 0.0f;
+	g_bPlayerWasLowHP[slot] = FALSE;
+	STOP_SOUND( ENT( pPlayer->pev ), CHAN_STATIC, "player/breathe2.wav" );
 }
 
 static void UpdateSprintAndRegen( CBasePlayer *pPlayer )
