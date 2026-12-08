@@ -120,6 +120,13 @@ int CHudHealth::MsgFunc_Health( const char *pszName, int iSize, void *pbuf )
 		m_iHealth = x;
 	}
 
+	// Si murio, limpia los efectos al instante
+	if( m_iHealth <= 0 )
+	{
+		m_flLowHealthBlur = 0.0f;
+		m_flDamageBlood = 0.0f;
+	}
+
 	return 1;
 }
 
@@ -146,14 +153,14 @@ int CHudHealth::MsgFunc_Damage( const char *pszName, int iSize, void *pbuf )
 		if( damageTaken > 0 && m_iHealth > 0 )
 			m_flDamageBlood = 1.0f;
 
-                if( gMobileEngfuncs && damageTaken > 0 )
-                {
+		if( gMobileEngfuncs && damageTaken > 0 )
+		{
 			float time = damageTaken * 4.0f;
 
 			if( time > 200.0f )
 				time = 200.0f;
 			gMobileEngfuncs->pfnVibrate( time, 0 );
-                }
+		}
 	}
 
 	return 1;
@@ -190,7 +197,7 @@ void CHudHealth::GetPainColor( int &r, int &g, int &b )
 
 void CHudHealth::DrawLowHealthEffects( void )
 {
-	// Si murio, apaga todo al instante para no tapar la camara de muerte
+	// Si murio, apaga todo al instante para no tapar la camara de muerte / game over
 	if( m_iHealth <= 0 )
 	{
 		m_flLowHealthBlur = 0.0f;
@@ -230,11 +237,39 @@ void CHudHealth::DrawLowHealthEffects( void )
 
 	// 4. Bordes de sangre con tu sprite (por daño reciente o vida < 35)
 	float flBloodAlpha = Q_max( m_flLowHealthBlur, m_flDamageBlood );
-	if( flBloodAlpha > 0.005f && m_hBloodSprite )
+	if( flBloodAlpha > 0.005f && m_hBloodSprite && gEngfuncs.pTriAPI )
 	{
 		struct model_s *pModel = (struct model_s *)gEngfuncs.GetSpritePointer( m_hBloodSprite );
 		if( pModel && gEngfuncs.pTriAPI->SpriteTexture( pModel, 0 ) )
 		{
+			// En Xash3D FWGS (Android), ScreenWidth/ScreenHeight vienen escalados por hud_scale,
+			// pero TriAPI dibuja en pixeles reales de pantalla.
+			SCREENINFO realScr;
+			memset( &realScr, 0, sizeof( realScr ) );
+			realScr.iSize = sizeof( realScr );
+			realScr.iFlags = 0;
+			gEngfuncs.pfnGetScreenInfo( &realScr );
+
+			float flDrawW = (float)Q_max( ScreenWidth, realScr.iWidth );
+			float flDrawH = (float)Q_max( ScreenHeight, realScr.iHeight );
+
+			float flVidW = gEngfuncs.pfnGetCvarFloat( "width" );
+			float flVidH = gEngfuncs.pfnGetCvarFloat( "height" );
+			if( flVidW > flDrawW && flVidH > flDrawH )
+			{
+				flDrawW = flVidW;
+				flDrawH = flVidH;
+			}
+			else if( flDrawW <= (float)ScreenWidth )
+			{
+				float flHudScale = gEngfuncs.pfnGetCvarFloat( "hud_scale" );
+				if( flHudScale > 1.0f )
+				{
+					flDrawW *= flHudScale;
+					flDrawH *= flHudScale;
+				}
+			}
+
 			gEngfuncs.pTriAPI->RenderMode( kRenderTransTexture );
 			gEngfuncs.pTriAPI->CullFace( TRI_NONE );
 			gEngfuncs.pTriAPI->Color4f( 1.0f, 1.0f, 1.0f, flBloodAlpha );
@@ -244,15 +279,16 @@ void CHudHealth::DrawLowHealthEffects( void )
 				gEngfuncs.pTriAPI->Vertex3f( 0.0f, 0.0f, 0.0f );
 
 				gEngfuncs.pTriAPI->TexCoord2f( 1.0f, 0.0f );
-				gEngfuncs.pTriAPI->Vertex3f( (float)ScreenWidth, 0.0f, 0.0f );
+				gEngfuncs.pTriAPI->Vertex3f( flDrawW, 0.0f, 0.0f );
 
 				gEngfuncs.pTriAPI->TexCoord2f( 1.0f, 1.0f );
-				gEngfuncs.pTriAPI->Vertex3f( (float)ScreenWidth, (float)ScreenHeight, 0.0f );
+				gEngfuncs.pTriAPI->Vertex3f( flDrawW, flDrawH, 0.0f );
 
 				gEngfuncs.pTriAPI->TexCoord2f( 0.0f, 1.0f );
-				gEngfuncs.pTriAPI->Vertex3f( 0.0f, (float)ScreenHeight, 0.0f );
+				gEngfuncs.pTriAPI->Vertex3f( 0.0f, flDrawH, 0.0f );
 			gEngfuncs.pTriAPI->End();
 
+			gEngfuncs.pTriAPI->Color4f( 1.0f, 1.0f, 1.0f, 1.0f );
 			gEngfuncs.pTriAPI->RenderMode( kRenderNormal );
 			gEngfuncs.pTriAPI->CullFace( TRI_FRONT );
 		}
