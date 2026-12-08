@@ -228,11 +228,11 @@ void CHudHealth::DrawLowHealthEffects( void )
 			m_flDamageBlood = 0.0f;
 	}
 
-	// 3. Efecto gris gradual en pantalla (10 HP = maximo, 35+ HP = normal)
+	// 3. Efecto rojo gradual en pantalla (10 HP = maximo, 35+ HP = normal)
 	if( m_flLowHealthBlur > 0.005f )
 	{
-		int iGrayAlpha = (int)( m_flLowHealthBlur * 135.0f );
-		gEngfuncs.pfnFillRGBABlend( 0, 0, ScreenWidth, ScreenHeight, 95, 95, 100, iGrayAlpha );
+		int iRedAlpha = (int)( m_flLowHealthBlur * 110.0f );
+		gEngfuncs.pfnFillRGBABlend( 0, 0, ScreenWidth, ScreenHeight, 155, 10, 10, iRedAlpha );
 	}
 
 	// 4. Bordes de sangre con tu sprite (por daño reciente o vida < 35)
@@ -270,7 +270,7 @@ void CHudHealth::DrawLowHealthEffects( void )
 				}
 			}
 
-			gEngfuncs.pTriAPI->RenderMode( kRenderTransTexture );
+			gEngfuncs.pTriAPI->RenderMode( kRenderTransAlpha );
 			gEngfuncs.pTriAPI->CullFace( TRI_NONE );
 			gEngfuncs.pTriAPI->Color4f( 1.0f, 1.0f, 1.0f, flBloodAlpha );
 
