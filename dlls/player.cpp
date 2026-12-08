@@ -64,15 +64,15 @@ extern CGraph WorldGraph;
 #define TRAIN_FAST		0x04
 #define TRAIN_BACK		0x05
 
-#define	FLASH_DRAIN_TIME	 1.2f //100 units/3 minutes
-#define	FLASH_CHARGE_TIME	 0.2f // 100 units/20 seconds  (seconds per unit)
+#define	FLASH_DRAIN_TIME	 1.0f //100 units/3 minutes
+#define	FLASH_CHARGE_TIME	 0.4f // 100 units/20 seconds  (seconds per unit)
 
 // ---------------------------------------------------------------------------
 // Cambio de arma con animacion de guardado. El estado es POR JUGADOR (antes era
 // global: con 2 o mas jugadores se perdian los cambios y se bloqueaban disparos).
 // ---------------------------------------------------------------------------
 extern int LookupViewModelSequence( const char *szModel, const char *szLabel );
-#define SWITCH_HOLSTER_TIME 0.65f
+#define SWITCH_HOLSTER_TIME 0.60f
 static CBasePlayerItem *g_pPendingSwitchItem[33];
 static float g_flPendingSwitchTime[33];
 
@@ -90,7 +90,133 @@ static void ClearPendingSwitch( CBasePlayer *pPlayer )
 	g_pPendingSwitchItem[i] = NULL;
 	g_flPendingSwitchTime[i] = 0.0f;
 }
+// ---------------------------------------------------------------------------
+// Supercorrer con consumo de armadura HEV + regeneracion lenta con poca vida
+// ---------------------------------------------------------------------------
+#define SPRINT_SPEED_SUIT          450.0f
+#define SPRINT_SPEED_NOSUIT        300.0f
+#define SPRINT_ARMOR_DRAIN_RATE    3.0f    // armadura gastada por segundo al correr
+#define REGEN_HEALTH_THRESHOLD     0.30f   // activa regeneracion si vida < 30% (75 de 250)
+#define REGEN_DAMAGE_DELAY         4.0f    // espera 4 seg sin recibir dano
+#define REGEN_TICK_INTERVAL        0.85f   // +1 HP cada 0.85 seg (poquito a poquito)
 
+static BOOL  g_bPlayerSprinting[33];
+static BOOL  g_bPlayerRegening[33];
+static float g_flSprintArmorCarry[33];
+static float g_flSprintLastTick[33];
+static float g_flPlayerLastDamage[33];
+static float g_flPlayerNextRegen[33];
+static float g_flRespawnUnfreezeTime[33];
+
+void Player_SetSprinting( CBasePlayer *pPlayer, BOOL bSprinting )
+{
+	if( !pPlayer )
+		return;
+
+	int slot = PendingSwitchSlot( pPlayer );
+	g_bPlayerSprinting[slot] = bSprinting;
+	if( bSprinting )
+		g_flSprintLastTick[slot] = gpGlobals->time;
+	else
+		pPlayer->pev->maxspeed = 0.0f;
+}
+
+static void ResetSprintAndRegen( CBasePlayer *pPlayer )
+
+{
+	int slot = PendingSwitchSlot( pPlayer );
+	g_bPlayerSprinting[slot] = FALSE;
+	g_bPlayerRegening[slot] = FALSE;
+	g_flSprintArmorCarry[slot] = 0.0f;
+	g_flSprintLastTick[slot] = gpGlobals->time;
+	g_flPlayerLastDamage[slot] = 0.0f;
+	g_flPlayerNextRegen[slot] = 0.0f;
+	pPlayer->pev->maxspeed = 0.0f;
+	g_flRespawnUnfreezeTime[slot] = 0.0f;
+	pPlayer->EnableControl( TRUE );
+}
+
+static void UpdateSprintAndRegen( CBasePlayer *pPlayer )
+{
+	if( !pPlayer || !pPlayer->IsAlive() )
+		return;
+
+	int slot = PendingSwitchSlot( pPlayer );
+	float flNow = gpGlobals->time;
+	float flDt = flNow - g_flSprintLastTick[slot];
+	g_flSprintLastTick[slot] = flNow;
+	if( flDt < 0.0f || flDt > 0.25f )
+		flDt = 0.0f;
+		if( g_flRespawnUnfreezeTime[slot] > 0.0f && flNow >= g_flRespawnUnfreezeTime[slot] )
+	{
+		g_flRespawnUnfreezeTime[slot] = 0.0f;
+		pPlayer->EnableControl( TRUE );
+	}
+
+	// 1. Control de velocidad y gasto de bateria HEV al usar +supercorrer
+	if( g_bPlayerSprinting[slot] )
+	{
+		BOOL bHasSuit = ( pPlayer->pev->weapons & ( 1 << WEAPON_SUIT ) ) ? TRUE : FALSE;
+
+		if( bHasSuit && pPlayer->pev->armorvalue > 0.0f )
+		{
+			pPlayer->pev->maxspeed = SPRINT_SPEED_SUIT;
+
+			// Solo gasta bateria si realmente se esta moviendo rapido
+			if( pPlayer->pev->velocity.Length2D() > 260.0f && flDt > 0.0f )
+			{
+				g_flSprintArmorCarry[slot] += SPRINT_ARMOR_DRAIN_RATE * flDt;
+				int iDrain = (int)g_flSprintArmorCarry[slot];
+				if( iDrain > 0 )
+				{
+					g_flSprintArmorCarry[slot] -= (float)iDrain;
+					pPlayer->pev->armorvalue -= (float)iDrain;
+					if( pPlayer->pev->armorvalue <= 0.0f )
+					{
+						pPlayer->pev->armorvalue = 0.0f;
+						g_flSprintArmorCarry[slot] = 0.0f;
+						EMIT_SOUND( ENT( pPlayer->pev ), CHAN_STATIC, "gordon/armor_empty.wav", 1.0f, ATTN_NORM );
+					}
+				}
+			}
+		}
+		else
+		{
+			// Sin bateria o sin traje: limitado a 300
+			pPlayer->pev->maxspeed = SPRINT_SPEED_NOSUIT;
+		}
+	}
+	else
+	{
+		pPlayer->pev->maxspeed = 0.0f;
+	}
+
+	// 2. Regeneracion lenta cuando baja de 30% de vida hasta recuperar max_health
+	float flMaxHP = ( pPlayer->pev->max_health > 0.0f ) ? pPlayer->pev->max_health : 100.0f;
+	if( pPlayer->pev->health > 0.0f && pPlayer->pev->health < flMaxHP * REGEN_HEALTH_THRESHOLD )
+		g_bPlayerRegening[slot] = TRUE;
+
+	if( g_bPlayerRegening[slot] )
+	{
+		if( pPlayer->pev->health >= flMaxHP )
+		{
+			g_bPlayerRegening[slot] = FALSE;
+		}
+		else if( flNow - g_flPlayerLastDamage[slot] >= REGEN_DAMAGE_DELAY )
+		{
+			if( flNow >= g_flPlayerNextRegen[slot] )
+			{
+				pPlayer->pev->health += 1.0f;
+				if( pPlayer->pev->health >= flMaxHP )
+				{
+					pPlayer->pev->health = flMaxHP;
+					g_bPlayerRegening[slot] = FALSE;
+				}
+				g_flPlayerNextRegen[slot] = flNow + REGEN_TICK_INTERVAL;
+			}
+		}
+	}
+}
 // El arma sigue en el inventario? (evita usar un puntero a un arma ya borrada)
 static BOOL PlayerOwnsItem( CBasePlayer *pPlayer, CBasePlayerItem *pItem )
 {
@@ -596,7 +722,11 @@ int CBasePlayer::TakeDamage( entvars_t *pevInflictor, entvars_t *pevAttacker, fl
 	// this cast to INT is critical!!! If a player ends up with 0.5 health, the engine will get that
 	// as an int (zero) and think the player is dead! (this will incite a clientside screentilt, etc)
 	fTookDamage = CBaseMonster::TakeDamage( pevInflictor, pevAttacker, flDamage >= 0.0f ? floor(flDamage) : ceil(flDamage), bitsDamageType );
-
+    if( fTookDamage )
+	{
+		int slot = PendingSwitchSlot( this );
+		g_flPlayerLastDamage[slot] = gpGlobals->time;
+	}
 	// reset damage time countdown for each type of time based damage player just sustained
 	{
 		for( int i = 0; i < CDMG_TIMEBASED; i++ )
@@ -1001,6 +1131,8 @@ entvars_t *g_pevLastInflictor;  // Set in combat.cpp.  Used to pass the damage i
 void CBasePlayer::Killed( entvars_t *pevAttacker, int iGib )
 {
 	CSound *pSound;
+	ResetSprintAndRegen( this );
+	EMIT_SOUND( ENT( pev ), CHAN_STREAM, "player/gordon/gameover.wav", 1.0f, ATTN_NONE );
 
 	// Holster weapon immediately, to allow it to cleanup
 	if( m_pActiveItem )
@@ -2032,6 +2164,7 @@ void CBasePlayer::PreThink( void )
 		PlayerDeathThink();
 		return;
 	}
+	UpdateSprintAndRegen( this );
 
 	// So the correct flags get sent to client asap.
 	//
@@ -3017,6 +3150,8 @@ ReturnSpot:
 void CBasePlayer::Spawn( void )
 {
 	ClearPendingSwitch( this );
+	ResetSprintAndRegen( this );
+	STOP_SOUND( ENT( pev ), CHAN_STREAM, "player/gordon/gameover.wav" );
 	m_flStartCharge = gpGlobals->time;
 	pev->classname = MAKE_STRING( "player" );
 	pev->health = 250;
@@ -3111,7 +3246,23 @@ void CBasePlayer::Spawn( void )
 	SET_VIEW(edict(), edict());
 
 	g_pGameRules->PlayerSpawn( this );
-}
+	if( strnicmp( STRING( gpGlobals->mapname ), "c0a0", 4 ) != 0 )
+	{
+		// Regalo al respawnear: 1 bateria para escudo (+15) y 5 balas explosivas de MP5
+		if( ( pev->weapons & ( 1 << WEAPON_SUIT ) ) && pev->armorvalue < MAX_NORMAL_BATTERY )
+			GiveNamedItem( "item_battery" );
+		else if( !( pev->weapons & ( 1 << WEAPON_SUIT ) ) )
+			pev->armorvalue = Q_min( pev->armorvalue + 15.0f, 100.0f );
+
+		GiveAmmo( 5, "ARgrenades", M203_GRENADE_MAX_CARRY );
+
+		// Inmoviliza al jugador mientras dura la camara de respawn (6.60 seg)
+		int slot = PendingSwitchSlot( this );
+		g_flRespawnUnfreezeTime[slot] = gpGlobals->time + 6.60f;
+		EnableControl( FALSE );
+		m_flNextAttack = UTIL_WeaponTimeBase() + 6.60f;
+		CLIENT_COMMAND( edict(), "_respawncam\n" );
+	}
 
 void CBasePlayer::Precache( void )
 {
@@ -3145,6 +3296,9 @@ void CBasePlayer::Precache( void )
 	m_iClientBattery = -1;
 
 	m_flFlashLightTime = 1;
+	PRECACHE_SOUND( "player/gordon/gameover.wav" );
+	PRECACHE_SOUND( "misc/respawn_turn.wav" );
+	PRECACHE_SOUND( "misc/respawn_zoom.wav" );
 
 	m_iTrain |= TRAIN_NEW;
 
