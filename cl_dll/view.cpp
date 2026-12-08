@@ -973,8 +973,9 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 		V_GetChaseOrigin( camAngles, focus, flDist * ( 0.4f + 0.6f * blend ), pparams->vieworg );
 
 		VectorCopy( camAngles, pparams->viewangles );
-		VectorCopy( camAngles, angles );
-		AngleVectors( camAngles, pparams->forward, pparams->right, pparams->up );
+		gEngfuncs.V_ApplyShake( pparams->vieworg, pparams->viewangles, 1.0f );
+		VectorCopy( pparams->viewangles, angles );
+		AngleVectors( pparams->viewangles, pparams->forward, pparams->right, pparams->up );
 	}
 	else if( bRespawnCam )
 	{
