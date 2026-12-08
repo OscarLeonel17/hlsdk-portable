@@ -72,7 +72,7 @@ extern CGraph WorldGraph;
 // global: con 2 o mas jugadores se perdian los cambios y se bloqueaban disparos).
 // ---------------------------------------------------------------------------
 extern int LookupViewModelSequence( const char *szModel, const char *szLabel );
-#define SWITCH_HOLSTER_TIME 0.60f
+#define SWITCH_HOLSTER_TIME 0.75f
 static CBasePlayerItem *g_pPendingSwitchItem[33];
 static float g_flPendingSwitchTime[33];
 
@@ -94,7 +94,7 @@ static void ClearPendingSwitch( CBasePlayer *pPlayer )
 // Supercorrer con consumo de armadura HEV + regeneracion lenta con poca vida
 // ---------------------------------------------------------------------------
 #define SPRINT_SPEED_SUIT          450.0f
-#define SPRINT_SPEED_NOSUIT        300.0f
+#define SPRINT_SPEED_NOSUIT        335.0f
 #define SPRINT_ARMOR_DRAIN_RATE    3.0f    // armadura gastada por segundo al correr
 #define REGEN_HEALTH_THRESHOLD     0.30f   // activa regeneracion si vida < 30% (75 de 250)
 #define REGEN_DAMAGE_DELAY         4.0f    // espera 4 seg sin recibir dano
@@ -120,7 +120,19 @@ void Player_SetSprinting( CBasePlayer *pPlayer, BOOL bSprinting )
 	else
 		pPlayer->pev->maxspeed = 0.0f;
 }
+void Player_OnCheckpointRespawn( CBasePlayer *pPlayer )
+{
+	if( !pPlayer || !pPlayer->IsAlive() )
+		return;
 
+	int slot = PendingSwitchSlot( pPlayer );
+	if( g_flRespawnUnfreezeTime[slot] > gpGlobals->time + 3.00f )
+		return;
+
+	g_flRespawnUnfreezeTime[slot] = gpGlobals->time + 3.00f;
+	pPlayer->EnableControl( FALSE );
+	pPlayer->m_flNextAttack = UTIL_WeaponTimeBase() + 3.00f;
+}
 static void ResetSprintAndRegen( CBasePlayer *pPlayer )
 
 {
@@ -3256,11 +3268,11 @@ void CBasePlayer::Spawn( void )
 
 		GiveAmmo( 5, "ARgrenades", M203_GRENADE_MAX_CARRY );
 
-		// Inmoviliza al jugador mientras dura la camara de respawn (6.60 seg)
+	// Inmoviliza al jugador mientras dura la camara de respawn (5.00 seg)
 		int slot = PendingSwitchSlot( this );
-		g_flRespawnUnfreezeTime[slot] = gpGlobals->time + 6.60f;
+		g_flRespawnUnfreezeTime[slot] = gpGlobals->time + 5.00f;
 		EnableControl( FALSE );
-		m_flNextAttack = UTIL_WeaponTimeBase() + 6.60f;
+		m_flNextAttack = UTIL_WeaponTimeBase() + 5.00f;
 		CLIENT_COMMAND( edict(), "_respawncam\n" );
 	}
 }
@@ -3393,6 +3405,12 @@ int CBasePlayer::Restore( CRestore &restore )
 		m_flFlashLightTime = 1.0f;
 
 	m_nCustomSprayFrames = -1;
+
+int slot = PendingSwitchSlot( this );
+	g_bPlayerSprinting[slot] = FALSE;
+	g_flSprintArmorCarry[slot] = 0.0f;
+	g_flSprintLastTick[slot] = gpGlobals->time;
+	g_flRespawnUnfreezeTime[slot] = 0.0f;
 
 	return status;
 }
