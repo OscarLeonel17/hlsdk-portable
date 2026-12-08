@@ -3263,6 +3263,7 @@ void CBasePlayer::Spawn( void )
 		m_flNextAttack = UTIL_WeaponTimeBase() + 6.60f;
 		CLIENT_COMMAND( edict(), "_respawncam\n" );
 	}
+}
 
 void CBasePlayer::Precache( void )
 {
