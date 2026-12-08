@@ -651,7 +651,7 @@ void DLLEXPORT HUD_TempEntUpdate (
 	double cl_gravity,  // True gravity on client
 	TEMPENTITY **ppTempEntFree,   // List of freed temporary ents
 	TEMPENTITY **ppTempEntActive, // List 
-	int		( *Callback_AddVisibleEntity )( struct cl_entity_t *pEntity ),
+	int		( *Callback_AddVisibleEntity )( cl_entity_t *pEntity ),
 	void	( *Callback_TempEntPlaySound )( TEMPENTITY *pTemp, float damp ) )
 {
 	static int gTempEntFrame = 0;
