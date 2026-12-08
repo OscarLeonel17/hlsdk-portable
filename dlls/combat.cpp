@@ -31,12 +31,14 @@
 #include "func_break.h"
 #include "game.h"
 #include "player.h"
+#include "shake.h"
 
 extern DLL_GLOBAL Vector		g_vecAttackDir;
 extern DLL_GLOBAL int			g_iSkillLevel;
 
 extern Vector VecBModelOrigin( entvars_t *pevBModel );
 extern entvars_t *g_pevLastInflictor;
+extern int gmsgShake;
 
 #define GERMAN_GIB_COUNT		4
 #define	HUMAN_GIB_COUNT			6
@@ -1003,6 +1005,50 @@ float CBaseMonster::DamageForce( float damage )
 	return force;
 }
 
+// Sacudida de camara segun distancia para toda explosion (funciona en el aire y tras cobertura)
+void ExplosionCameraShake( const Vector &vecSrc, float flRadius )
+{
+	if( !gmsgShake )
+		return;
+
+	float flShakeRadius = Q_max( flRadius * 2.8f, 650.0f );
+
+	for( int i = 1; i <= gpGlobals->maxClients; i++ )
+	{
+		CBaseEntity *pPlayer = UTIL_PlayerByIndex( i );
+		if( !pPlayer || !pPlayer->IsAlive() )
+			continue;
+
+		float flDist = ( pPlayer->pev->origin - vecSrc ).Length();
+		if( flDist >= flShakeRadius )
+			continue;
+
+		float flClose = 1.0f - ( flDist / flShakeRadius );
+		float flPower = flClose * ( 0.45f + 0.55f * flClose );
+
+		float flAmp  = 1.5f + flPower * 13.5f;   // 1.5 lejos -> 15.0 muy cerca
+		float flDur  = 0.60f + flPower * 1.00f;  // 0.60s lejos -> 1.60s muy cerca
+		float flFreq = 60.0f + flPower * 90.0f;  // 60 lejos -> 150 muy cerca
+
+		unsigned short usAmp  = (unsigned short)Q_min( (int)( flAmp * 4096.0f ), 65535 );
+		unsigned short usDur  = (unsigned short)Q_min( (int)( flDur * 4096.0f ), 65535 );
+		unsigned short usFreq = (unsigned short)Q_min( (int)( flFreq * 256.0f ), 65535 );
+
+		MESSAGE_BEGIN( MSG_ONE, gmsgShake, NULL, pPlayer->pev );
+			WRITE_SHORT( usAmp );
+			WRITE_SHORT( usDur );
+			WRITE_SHORT( usFreq );
+		MESSAGE_END();
+
+		// Golpe extra de camara si la explosion fue muy cercana y player.cpp no aplico punchangle ya
+		if( flDist <= 220.0f && pPlayer->pev->punchangle.Length() < 1.0f )
+		{
+			pPlayer->pev->punchangle.x = -3.5f * flClose;
+			pPlayer->pev->punchangle.z = ( RANDOM_LONG( 0, 1 ) ? 2.5f : -2.5f ) * flClose;
+		}
+	}
+}
+
 //
 // RadiusDamage - this entity is exploding, or otherwise needs to inflict damage upon entities within a certain range.
 // 
@@ -1080,6 +1126,11 @@ void RadiusDamage( Vector vecSrc, entvars_t *pevInflictor, entvars_t *pevAttacke
 				}
 			}
 		}
+	}
+
+	if( ( bitsDamageType & DMG_BLAST ) && flDamage > 0.0f )
+	{
+		ExplosionCameraShake( vecSrc, flRadius );
 	}
 }
 
