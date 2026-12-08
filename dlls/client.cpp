@@ -56,6 +56,7 @@ extern int g_teamplay;
 
 void LinkUserMessages( void );
 extern void Player_SetSprinting( CBasePlayer *pPlayer, BOOL bSprinting );
+extern void Player_OnCheckpointRespawn( CBasePlayer *pPlayer );
 
 /*
  * used by kill command and disconnect command
@@ -610,6 +611,12 @@ void ClientCommand( edict_t *pEntity )
 			BOOL bSprint = ( CMD_ARGC() > 1 && atoi( CMD_ARGV( 1 ) ) != 0 ) ? TRUE : FALSE;
 			Player_SetSprinting( pPlayer, bSprint );
 		}
+	}
+	else if( FStrEq( pcmd, "_checkpoint_respawn" ) )
+	{
+		CBasePlayer *pPlayer = GetClassPtr( (CBasePlayer *)pev );
+		if( pPlayer )
+			Player_OnCheckpointRespawn( pPlayer );
 	}
 	else if( g_pGameRules->ClientCommand( GetClassPtr( (CBasePlayer *)pev ), pcmd ) )
 	{
