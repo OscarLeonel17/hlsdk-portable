@@ -1257,6 +1257,21 @@ void CBasePlayer::Killed( entvars_t *pevAttacker, int iGib )
 		pev->solid = SOLID_NOT;
 		GibMonster();	// This clears pev->model
 		pev->effects |= EF_NODRAW;
+
+		// Temblor fuerte de 2 segundos al explotar en pedazos
+		if( gmsgShake )
+		{
+			unsigned short usAmp  = (unsigned short)Q_min( (int)( 14.5f * 4096.0f ), 65535 );
+			unsigned short usDur  = (unsigned short)Q_min( (int)( 2.0f  * 4096.0f ), 65535 );
+			unsigned short usFreq = (unsigned short)Q_min( (int)( 140.0f * 256.0f ), 65535 );
+
+			MESSAGE_BEGIN( MSG_ONE, gmsgShake, NULL, pev );
+				WRITE_SHORT( usAmp );
+				WRITE_SHORT( usDur );
+				WRITE_SHORT( usFreq );
+			MESSAGE_END();
+		}
+
 		return;
 	}
 
@@ -3363,6 +3378,7 @@ void CBasePlayer::Precache( void )
 	PRECACHE_SOUND( "misc/respawn_zoom.wav" );
 	PRECACHE_SOUND( "gordon/armor_empty.wav");
 	PRECACHE_SOUND( "player/breathe1.wav" );
+	PRECACHE_SOUND( "misc/headshot.wav" );
 
 	m_iTrain |= TRAIN_NEW;
 
@@ -5176,6 +5192,7 @@ LINK_ENTITY_TO_CLASS( monster_hevsuit_dead, CDeadHEV )
 void CDeadHEV::Spawn( void )
 {
 	PRECACHE_MODEL( "models/player.mdl" );
+	PRECACHE_MODEL( "models/player_legs.mdl" );
 	SET_MODEL( ENT( pev ), "models/player.mdl" );
 
 	pev->effects = 0;
