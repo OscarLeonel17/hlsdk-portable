@@ -156,7 +156,10 @@ static void UpdateFirstPersonBody( void )
 
 	int modelindex = 0;
 	struct model_s *mod = gEngfuncs.CL_LoadModel( "models/player_legs.mdl", &modelindex );
-	if( !mod || modelindex <= 0 )
+	if( !mod )
+		mod = IEngineStudio.Mod_ForName( "models/player_legs.mdl", 0 );
+
+	if( !mod )
 	{
 		static bool s_bFailReported = false;
 		if( !s_bFailReported )
@@ -194,7 +197,7 @@ static void UpdateFirstPersonBody( void )
 	g_PlayerFP.model = mod;
 	g_PlayerFP.curstate.entityType = ET_NORMAL;
 	g_PlayerFP.curstate.number = 0;
-	g_PlayerFP.curstate.modelindex = modelindex;
+	g_PlayerFP.curstate.modelindex = ( modelindex > 0 ) ? modelindex : 0;
 	g_PlayerFP.curstate.weaponmodel = 0;
 	g_PlayerFP.curstate.body = 0;
 	g_PlayerFP.curstate.movetype = MOVETYPE_NONE;
@@ -205,6 +208,7 @@ static void UpdateFirstPersonBody( void )
 	VectorCopy( vecBaseOrigin, g_PlayerFP.origin );
 	VectorCopy( vecBaseOrigin, g_PlayerFP.curstate.origin );
 	VectorCopy( vecBaseOrigin, g_PlayerFP.prevstate.origin );
+	VectorCopy( vecBaseOrigin, g_PlayerFP.latched.prevorigin );
 
 	// No heredar efectos del jugador (linterna, flashes) ni su transparencia
 	g_PlayerFP.curstate.effects = 0;
@@ -225,8 +229,18 @@ static void UpdateFirstPersonBody( void )
 	                       player->curstate.velocity[1] * player->curstate.velocity[1] );
 
 	int seqRun2 = FindSequenceByName( mod, "run2" );
+	if( seqRun2 < 0 )
+		seqRun2 = FindSequenceByName( mod, "run" );
+
 	int seqRun1 = FindSequenceByName( mod, "run1" );
+	if( seqRun1 < 0 )
+		seqRun1 = FindSequenceByName( mod, "walk" );
+	if( seqRun1 < 0 )
+		seqRun1 = seqRun2;
+
 	int seqIdle = FindSequenceByName( mod, "idle1" );
+	if( seqIdle < 0 )
+		seqIdle = FindSequenceByName( mod, "idle" );
 	if( seqIdle < 0 )
 		seqIdle = 0;
 
@@ -235,6 +249,20 @@ static void UpdateFirstPersonBody( void )
 		targetSeq = seqRun2;
 	else if( speed2D > 10.0f && seqRun1 >= 0 )
 		targetSeq = seqRun1;
+
+	bool bDucking = ( player->curstate.usehull == 1 ) || ( vecViewOfs[2] < 20.0f );
+	if( bDucking )
+	{
+		int seqCrouchWalk = FindSequenceByName( mod, "crouch_walk" );
+		int seqCrouchIdle = FindSequenceByName( mod, "crouch_idle" );
+		if( seqCrouchIdle < 0 )
+			seqCrouchIdle = FindSequenceByName( mod, "crouch" );
+
+		if( speed2D > 10.0f && seqCrouchWalk >= 0 )
+			targetSeq = seqCrouchWalk;
+		else if( seqCrouchIdle >= 0 )
+			targetSeq = seqCrouchIdle;
+	}
 
 	static int s_iLastSeq = -1;
 	static float s_flAnimTime = 0.0f;
@@ -248,6 +276,9 @@ static void UpdateFirstPersonBody( void )
 	g_PlayerFP.curstate.gaitsequence = targetSeq;
 	g_PlayerFP.curstate.animtime = s_flAnimTime;
 	g_PlayerFP.curstate.frame = 0.0f;
+	g_PlayerFP.latched.prevsequence = targetSeq;
+	g_PlayerFP.latched.prevanimtime = s_flAnimTime;
+	g_PlayerFP.latched.prevframe = 0.0f;
 
 	static bool s_bInfoReported = false;
 	if( !s_bInfoReported )
@@ -620,7 +651,7 @@ void DLLEXPORT HUD_TempEntUpdate (
 	double cl_gravity,  // True gravity on client
 	TEMPENTITY **ppTempEntFree,   // List of freed temporary ents
 	TEMPENTITY **ppTempEntActive, // List 
-	int		( *Callback_AddVisibleEntity )( cl_entity_t *pEntity ),
+	int		( *Callback_AddVisibleEntity )( struct cl_entity_t *pEntity ),
 	void	( *Callback_TempEntPlaySound )( TEMPENTITY *pTemp, float damp ) )
 {
 	static int gTempEntFrame = 0;
