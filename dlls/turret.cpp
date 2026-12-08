@@ -279,8 +279,6 @@ void CBaseTurret::Precache()
 	PRECACHE_SOUND( "turret/tu_search.wav" );
 	PRECACHE_SOUND( "turret/tu_alert.wav" );
 	PRECACHE_SOUND( "turret/tu_shot1.wav" );
-	PRECACHE_SOUND( "turret/tu_shot2.wav" );
-	PRECACHE_SOUND( "turret/tu_shot3.wav" );
 }
 
 void CBaseTurret::UpdateOnRemove()
@@ -353,8 +351,6 @@ void CMiniTurret::Precache()
 	CBaseTurret::Precache();
 	PRECACHE_MODEL( "models/miniturret.mdl" );	
 	PRECACHE_SOUND( "turret/tu_shot1.wav" );
-	PRECACHE_SOUND( "turret/tu_shot2.wav" );
-	PRECACHE_SOUND( "turret/tu_shot3.wav" );
 }
 
 void CBaseTurret::Initialize( void )
@@ -627,19 +623,7 @@ void CTurret::Shoot( Vector &vecSrc, Vector &vecDirToEnemy )
 void CMiniTurret::Shoot( Vector &vecSrc, Vector &vecDirToEnemy )
 {
 	FireBullets( 1, vecSrc, vecDirToEnemy, TURRET_SPREAD, TURRET_RANGE, BULLET_MONSTER_9MM, 1 );
-
-	switch( RANDOM_LONG( 0, 2 ) )
-	{
-	case 0:
-		EMIT_SOUND( ENT( pev ), CHAN_WEAPON, "turret/tu_shot1.wav", 1, ATTN_NORM );
-		break;
-	case 1:
-		EMIT_SOUND( ENT( pev ), CHAN_WEAPON, "turret/tu_shot2.wav", 1, ATTN_NORM );
-		break;
-	case 2:
-		EMIT_SOUND( ENT( pev ), CHAN_WEAPON, "turret/tu_shot3.wav", 1, ATTN_NORM );
-		break;
-	}
+	EMIT_SOUND( ENT( pev ), CHAN_WEAPON, "turret/tu_shot1.wav", 1, ATTN_NORM );
 	pev->effects = pev->effects | EF_MUZZLEFLASH;
 }
 
@@ -1154,8 +1138,6 @@ void CSentry::Precache()
 	CBaseTurret::Precache();
 	PRECACHE_MODEL( "models/sentry.mdl" );
 	PRECACHE_SOUND( "turret/tu_shot1.wav" );
-	PRECACHE_SOUND( "turret/tu_shot2.wav" );
-	PRECACHE_SOUND( "turret/tu_shot3.wav" );
 }
 
 void CSentry::Spawn()
@@ -1182,19 +1164,7 @@ void CSentry::Spawn()
 void CSentry::Shoot( Vector &vecSrc, Vector &vecDirToEnemy )
 {
 	FireBullets( 1, vecSrc, vecDirToEnemy, TURRET_SPREAD, TURRET_RANGE, BULLET_MONSTER_MP5, 1 );
-
-	switch( RANDOM_LONG( 0, 2 ) )
-	{
-	case 0:
-		EMIT_SOUND( ENT( pev ), CHAN_WEAPON, "turret/tu_shot1.wav", 1, ATTN_NORM );
-		break;
-	case 1:
-		EMIT_SOUND( ENT( pev ), CHAN_WEAPON, "turret/tu_shot2.wav", 1, ATTN_NORM );
-		break;
-	case 2:
-		EMIT_SOUND( ENT( pev ), CHAN_WEAPON, "turret/tu_shot3.wav", 1, ATTN_NORM );
-		break;
-	}
+	EMIT_SOUND( ENT( pev ), CHAN_WEAPON, "turret/tu_shot1.wav", 1, ATTN_NORM );
 	pev->effects = pev->effects | EF_MUZZLEFLASH;
 }
 
@@ -1281,16 +1251,16 @@ void CSentry::SentryDeath( void )
 		// lots of smoke
 		MESSAGE_BEGIN( MSG_BROADCAST, SVC_TEMPENTITY );
 			WRITE_BYTE( TE_SMOKE );
-			WRITE_COORD( vecSrc.x + RANDOM_FLOAT( -16, 16 ) );
-			WRITE_COORD( vecSrc.y + RANDOM_FLOAT( -16, 16 ) );
-			WRITE_COORD( vecSrc.z - 32 );
+			WRITE_COORD( RANDOM_FLOAT( pev->absmin.x, pev->absmax.x ) );
+			WRITE_COORD( RANDOM_FLOAT( pev->absmin.y, pev->absmax.y ) );
+			WRITE_COORD( pev->origin.z - m_iOrientation * 64 );
 			WRITE_SHORT( g_sModelIndexSmoke );
-			WRITE_BYTE( 15 ); // scale * 10
-			WRITE_BYTE( 8 ); // framerate
+			WRITE_BYTE( 25 ); // scale * 10
+			WRITE_BYTE( 10 - m_iOrientation * 5 ); // framerate
 		MESSAGE_END();
 	}
 
-	if( pev->dmgtime + RANDOM_FLOAT( 0, 8 ) > gpGlobals->time )
+	if( pev->dmgtime + RANDOM_FLOAT( 0, 5 ) > gpGlobals->time )
 	{
 		UTIL_Sparks( vecSrc );
 	}
