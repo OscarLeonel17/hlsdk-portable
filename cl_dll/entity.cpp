@@ -40,6 +40,7 @@ static cvar_t *cl_firstperson_body_offset = NULL;
 static cvar_t *cl_firstperson_body_crouch_offset = NULL;
 static cvar_t *cl_firstperson_body_back_offset = NULL;
 static cvar_t *cl_firstperson_body_z = NULL;
+static cvar_t *cl_firstperson_body_turn = NULL;
 
 static bool ContainsInsensitive( const char *haystack, const char *needle )
 {
@@ -118,6 +119,7 @@ static int FindOtherCrouchSeq( struct model_s *mod, int excludeSeq )
 		if( i == excludeSeq )
 			continue;
 		if( pseqdesc[i].numframes > 1 &&
+			!ContainsInsensitive( pseqdesc[i].label, "aim" ) &&
 			( ContainsInsensitive( pseqdesc[i].label, "crouch" ) || ContainsInsensitive( pseqdesc[i].label, "duck" ) ) )
 			return i;
 	}
@@ -231,6 +233,9 @@ static void UpdateFirstPersonBody( void )
 	if( !cl_firstperson_body_z )
 		cl_firstperson_body_z = gEngfuncs.pfnRegisterVariable( "cl_firstperson_body_z", "0", FCVAR_ARCHIVE );
 
+	if( !cl_firstperson_body_turn )
+		cl_firstperson_body_turn = gEngfuncs.pfnRegisterVariable( "cl_firstperson_body_turn", "1", FCVAR_ARCHIVE );
+
 	int modelindex = 0;
 	struct model_s *mod = gEngfuncs.CL_LoadModel( "models/player_legs.mdl", &modelindex );
 	if( !mod )
@@ -268,6 +273,8 @@ static void UpdateFirstPersonBody( void )
 	static bool s_bHasPrevOrg = false;
 	static float s_flSmoothSpeed2D = 0.0f;
 	static float s_flSmoothFwdVel = 0.0f;
+	static float s_flSmoothSideVel = 0.0f;
+	static float s_flLegYawOffset = 0.0f;
 
 	float flNow = gEngfuncs.GetClientTime();
 	float dt = flNow - s_flPrevVelTime;
@@ -286,8 +293,8 @@ static void UpdateFirstPersonBody( void )
 	s_bHasPrevOrg = true;
 
 	vec3_t vecFlatAngles( 0.0f, vecViewAngles[1], 0.0f );
-	vec3_t vecFlatForward;
-	gEngfuncs.pfnAngleVectors( vecFlatAngles, vecFlatForward, NULL, NULL );
+	vec3_t vecFlatForward, vecFlatRight;
+	gEngfuncs.pfnAngleVectors( vecFlatAngles, vecFlatForward, vecFlatRight, NULL );
 
 	float entVelX = player->curstate.velocity[0];
 	float entVelY = player->curstate.velocity[1];
@@ -296,9 +303,30 @@ static void UpdateFirstPersonBody( void )
 	float useVelX = ( deltaSpeed2D > entSpeed2D ) ? deltaVelX : entVelX;
 	float useVelY = ( deltaSpeed2D > entSpeed2D ) ? deltaVelY : entVelY;
 	float rawFwdVel = useVelX * vecFlatForward[0] + useVelY * vecFlatForward[1];
+	float rawSideVel = useVelX * vecFlatRight[0] + useVelY * vecFlatRight[1];
 
 	s_flSmoothSpeed2D += ( rawSpeed2D - s_flSmoothSpeed2D ) * 0.45f;
 	s_flSmoothFwdVel += ( rawFwdVel - s_flSmoothFwdVel ) * 0.35f;
+	s_flSmoothSideVel += ( rawSideVel - s_flSmoothSideVel ) * 0.35f;
+
+	// Girar suavemente las piernas hacia donde corres/strafeas (izquierda o derecha)
+	float targetYawOffset = 0.0f;
+	if( cl_firstperson_body_turn && cl_firstperson_body_turn->value > 0.0f && s_flSmoothSpeed2D > 25.0f )
+	{
+		float refFwd = fabsf( s_flSmoothFwdVel );
+		if( refFwd < 75.0f )
+			refFwd = 75.0f;
+
+		targetYawOffset = -atan2f( s_flSmoothSideVel, refFwd ) * ( 180.0f / 3.14159265f );
+		if( s_flSmoothFwdVel < -30.0f )
+			targetYawOffset = -targetYawOffset * 0.65f;
+
+		if( targetYawOffset > 52.0f ) targetYawOffset = 52.0f;
+		if( targetYawOffset < -52.0f ) targetYawOffset = -52.0f;
+	}
+	float yawLerp = ( dt > 0.0f && dt < 0.25f ) ? ( dt * 10.0f ) : 0.15f;
+	if( yawLerp > 1.0f ) yawLerp = 1.0f;
+	s_flLegYawOffset += ( targetYawOffset - s_flLegYawOffset ) * yawLerp;
 
 	// Detectar si esta en el aire sin cortarse en el punto mas alto del salto (histeresis de suelo)
 	static bool s_bInAir = false;
@@ -346,7 +374,8 @@ static void UpdateFirstPersonBody( void )
 	g_PlayerFP.curstate.solid = SOLID_NOT;
 	g_PlayerFP.curstate.framerate = ( s_flSmoothSpeed2D > 330.0f ) ? 1.15f : 1.0f;
 
-	// Posicion y orientacion limpias sincronizadas con la camara
+	// Posicion y orientacion limpias sincronizadas con la camara y giro de cadera al strafear
+	float finalLegYaw = vecViewAngles[1] + s_flLegYawOffset;
 	VectorCopy( vecBaseOrigin, g_PlayerFP.origin );
 	VectorCopy( vecBaseOrigin, g_PlayerFP.curstate.origin );
 	VectorCopy( vecBaseOrigin, g_PlayerFP.prevstate.origin );
@@ -358,13 +387,13 @@ static void UpdateFirstPersonBody( void )
 	g_PlayerFP.curstate.renderamt = 255;
 	g_PlayerFP.curstate.renderfx = kRenderFxNone;
 	g_PlayerFP.angles[0] = 0.0f;
-	g_PlayerFP.angles[1] = vecViewAngles[1];
+	g_PlayerFP.angles[1] = finalLegYaw;
 	g_PlayerFP.angles[2] = 0.0f;
 	g_PlayerFP.curstate.angles[0] = 0.0f;
-	g_PlayerFP.curstate.angles[1] = vecViewAngles[1];
+	g_PlayerFP.curstate.angles[1] = finalLegYaw;
 	g_PlayerFP.curstate.angles[2] = 0.0f;
 	g_PlayerFP.latched.prevangles[0] = 0.0f;
-	g_PlayerFP.latched.prevangles[1] = vecViewAngles[1];
+	g_PlayerFP.latched.prevangles[1] = finalLegYaw;
 	g_PlayerFP.latched.prevangles[2] = 0.0f;
 
 	int seqRun2 = FindSequenceByName( mod, "run2" );
@@ -393,13 +422,17 @@ static void UpdateFirstPersonBody( void )
 	if( seqCrouchIdle < 0 ) seqCrouchIdle = FindSequenceBySub( mod, "crouch" );
 
 	int seqCrouchWalk = FindSequenceByName( mod, "crouch_walk" );
+	if( seqCrouchWalk < 0 ) seqCrouchWalk = FindSequenceByName( mod, "crawl" );
 	if( seqCrouchWalk < 0 ) seqCrouchWalk = FindSequenceByName( mod, "crouchwalk" );
 	if( seqCrouchWalk < 0 ) seqCrouchWalk = FindSequenceByName( mod, "crouch_run" );
 	if( seqCrouchWalk < 0 ) seqCrouchWalk = FindSequenceByName( mod, "crouchrun" );
+	if( seqCrouchWalk < 0 ) seqCrouchWalk = FindSequenceByName( mod, "walk_crouch" );
+	if( seqCrouchWalk < 0 ) seqCrouchWalk = FindSequenceByName( mod, "run_crouch" );
 	if( seqCrouchWalk < 0 ) seqCrouchWalk = FindSequenceByName( mod, "crouch_move" );
 	if( seqCrouchWalk < 0 ) seqCrouchWalk = FindSequenceByName( mod, "duck_walk" );
 	if( seqCrouchWalk < 0 ) seqCrouchWalk = FindSequenceByName( mod, "duckwalk" );
 	if( seqCrouchWalk < 0 ) seqCrouchWalk = FindSequenceByName( mod, "crouch2" );
+	if( seqCrouchWalk < 0 ) seqCrouchWalk = FindSequenceBySub( mod, "crawl" );
 	if( seqCrouchWalk < 0 ) seqCrouchWalk = FindSequenceBySub( mod, "crouch_w" );
 	if( seqCrouchWalk < 0 ) seqCrouchWalk = FindSequenceBySub( mod, "crouch_r" );
 	if( seqCrouchWalk < 0 ) seqCrouchWalk = FindSequenceBySub( mod, "crouch_m" );
@@ -467,7 +500,7 @@ static void UpdateFirstPersonBody( void )
 		if( phdr )
 		{
 			mstudioseqdesc_t *pseq = (mstudioseqdesc_t *)( (byte *)phdr + phdr->seqindex );
-			for( int i = 0; i < phdr->numseq && i < 24; i++ )
+			for( int i = 0; i < phdr->numseq && i < 64; i++ )
 				gEngfuncs.Con_Printf( "[legs] seq[%d] = '%s' (fps=%.1f frames=%d flags=%d)\n",
 					i, pseq[i].label, pseq[i].fps, pseq[i].numframes, pseq[i].flags );
 		}
