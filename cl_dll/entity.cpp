@@ -38,6 +38,7 @@ static cvar_t *cl_firstperson_body = NULL;
 static cvar_t *cl_firstperson_body_hide = NULL;
 static cvar_t *cl_firstperson_body_offset = NULL;
 static cvar_t *cl_firstperson_body_crouch_offset = NULL;
+static cvar_t *cl_firstperson_body_back_offset = NULL;
 static cvar_t *cl_firstperson_body_z = NULL;
 
 static bool ContainsInsensitive( const char *haystack, const char *needle )
@@ -96,6 +97,28 @@ static int FindSequenceBySub( struct model_s *mod, const char *sub )
 	for( int i = 0; i < pstudiohdr->numseq; i++ )
 	{
 		if( ContainsInsensitive( pseqdesc[i].label, sub ) )
+			return i;
+	}
+
+	return -1;
+}
+
+static int FindOtherCrouchSeq( struct model_s *mod, int excludeSeq )
+{
+	if( !mod || mod->type != mod_studio )
+		return -1;
+
+	studiohdr_t *pstudiohdr = (studiohdr_t *)IEngineStudio.Mod_Extradata( mod );
+	if( !pstudiohdr )
+		return -1;
+
+	mstudioseqdesc_t *pseqdesc = (mstudioseqdesc_t *)( (byte *)pstudiohdr + pstudiohdr->seqindex );
+	for( int i = 0; i < pstudiohdr->numseq; i++ )
+	{
+		if( i == excludeSeq )
+			continue;
+		if( pseqdesc[i].numframes > 1 &&
+			( ContainsInsensitive( pseqdesc[i].label, "crouch" ) || ContainsInsensitive( pseqdesc[i].label, "duck" ) ) )
 			return i;
 	}
 
@@ -197,10 +220,13 @@ static void UpdateFirstPersonBody( void )
 		cl_firstperson_body_hide = gEngfuncs.pfnRegisterVariable( "cl_firstperson_body_hide", "0", FCVAR_ARCHIVE );
 
 	if( !cl_firstperson_body_offset )
-		cl_firstperson_body_offset = gEngfuncs.pfnRegisterVariable( "cl_firstperson_body_offset", "-12", FCVAR_ARCHIVE );
+		cl_firstperson_body_offset = gEngfuncs.pfnRegisterVariable( "cl_firstperson_body_offset", "-18", FCVAR_ARCHIVE );
 
 	if( !cl_firstperson_body_crouch_offset )
-		cl_firstperson_body_crouch_offset = gEngfuncs.pfnRegisterVariable( "cl_firstperson_body_crouch_offset", "-6", FCVAR_ARCHIVE );
+		cl_firstperson_body_crouch_offset = gEngfuncs.pfnRegisterVariable( "cl_firstperson_body_crouch_offset", "-4", FCVAR_ARCHIVE );
+
+	if( !cl_firstperson_body_back_offset )
+		cl_firstperson_body_back_offset = gEngfuncs.pfnRegisterVariable( "cl_firstperson_body_back_offset", "-4", FCVAR_ARCHIVE );
 
 	if( !cl_firstperson_body_z )
 		cl_firstperson_body_z = gEngfuncs.pfnRegisterVariable( "cl_firstperson_body_z", "0", FCVAR_ARCHIVE );
@@ -241,60 +267,68 @@ static void UpdateFirstPersonBody( void )
 	static float s_flPrevVelTime = 0.0f;
 	static bool s_bHasPrevOrg = false;
 	static float s_flSmoothSpeed2D = 0.0f;
-	static float s_flSmoothVelZ = 0.0f;
+	static float s_flSmoothFwdVel = 0.0f;
 
 	float flNow = gEngfuncs.GetClientTime();
 	float dt = flNow - s_flPrevVelTime;
+	float deltaVelX = 0.0f;
+	float deltaVelY = 0.0f;
 	float deltaSpeed2D = 0.0f;
-	float deltaVelZ = 0.0f;
 
 	if( s_bHasPrevOrg && dt > 0.0001f && dt < 0.25f )
 	{
-		float dx = vecRawBaseOrigin[0] - s_vecPrevRawOrg[0];
-		float dy = vecRawBaseOrigin[1] - s_vecPrevRawOrg[1];
-		float dz = vecRawBaseOrigin[2] - s_vecPrevRawOrg[2];
-		deltaSpeed2D = sqrtf( dx * dx + dy * dy ) / dt;
-		deltaVelZ = dz / dt;
+		deltaVelX = ( vecRawBaseOrigin[0] - s_vecPrevRawOrg[0] ) / dt;
+		deltaVelY = ( vecRawBaseOrigin[1] - s_vecPrevRawOrg[1] ) / dt;
+		deltaSpeed2D = sqrtf( deltaVelX * deltaVelX + deltaVelY * deltaVelY );
 	}
 	VectorCopy( vecRawBaseOrigin, s_vecPrevRawOrg );
 	s_flPrevVelTime = flNow;
 	s_bHasPrevOrg = true;
 
-	float entSpeed2D = sqrtf( player->curstate.velocity[0] * player->curstate.velocity[0] +
-	                          player->curstate.velocity[1] * player->curstate.velocity[1] );
+	vec3_t vecFlatAngles( 0.0f, vecViewAngles[1], 0.0f );
+	vec3_t vecFlatForward;
+	gEngfuncs.pfnAngleVectors( vecFlatAngles, vecFlatForward, NULL, NULL );
+
+	float entVelX = player->curstate.velocity[0];
+	float entVelY = player->curstate.velocity[1];
+	float entSpeed2D = sqrtf( entVelX * entVelX + entVelY * entVelY );
 	float rawSpeed2D = ( deltaSpeed2D > entSpeed2D ) ? deltaSpeed2D : entSpeed2D;
-	float rawVelZ = ( fabsf( deltaVelZ ) > fabsf( player->curstate.velocity[2] ) ) ? deltaVelZ : player->curstate.velocity[2];
+	float useVelX = ( deltaSpeed2D > entSpeed2D ) ? deltaVelX : entVelX;
+	float useVelY = ( deltaSpeed2D > entSpeed2D ) ? deltaVelY : entVelY;
+	float rawFwdVel = useVelX * vecFlatForward[0] + useVelY * vecFlatForward[1];
 
 	s_flSmoothSpeed2D += ( rawSpeed2D - s_flSmoothSpeed2D ) * 0.45f;
-	s_flSmoothVelZ += ( rawVelZ - s_flSmoothVelZ ) * 0.45f;
+	s_flSmoothFwdVel += ( rawFwdVel - s_flSmoothFwdVel ) * 0.35f;
 
-	// Detectar si esta en el aire (saltando / cayendo)
-	bool bInAir = false;
-	if( fabsf( s_flSmoothVelZ ) > 45.0f )
+	// Detectar si esta en el aire sin cortarse en el punto mas alto del salto (histeresis de suelo)
+	static bool s_bInAir = false;
 	{
-		vec3_t vecTraceEnd( vecRawBaseOrigin[0], vecRawBaseOrigin[1], vecRawBaseOrigin[2] - 6.0f );
+		float traceDepth = s_bInAir ? 4.0f : 11.0f;
+		vec3_t vecTraceEnd( vecRawBaseOrigin[0], vecRawBaseOrigin[1], vecRawBaseOrigin[2] - traceDepth );
 		pmtrace_t groundTr;
 		gEngfuncs.pEventAPI->EV_PushPMStates();
 		gEngfuncs.pEventAPI->EV_SetTraceHull( bDucking ? 1 : 0 );
 		gEngfuncs.pEventAPI->EV_PlayerTrace( vecRawBaseOrigin, vecTraceEnd, PM_STUDIO_IGNORE, -1, &groundTr );
 		gEngfuncs.pEventAPI->EV_PopPMStates();
-		if( groundTr.fraction >= 1.0f )
-			bInAir = true;
+		s_bInAir = ( groundTr.fraction >= 1.0f );
 	}
 
 	VectorCopy( vecRawBaseOrigin, vecBaseOrigin );
 
-	float totalForwardOffset = cl_firstperson_body_offset ? cl_firstperson_body_offset->value : -12.0f;
+	float totalForwardOffset = cl_firstperson_body_offset ? cl_firstperson_body_offset->value : -18.0f;
 	if( bDucking && cl_firstperson_body_crouch_offset )
 		totalForwardOffset += cl_firstperson_body_crouch_offset->value;
 
-	if( totalForwardOffset != 0.0f )
+	// Si corre hacia atras, empujar un poco mas atras para compensar inclinacion del modelo hacia la camara
+	if( s_flSmoothFwdVel < -30.0f && cl_firstperson_body_back_offset )
 	{
-		vec3_t vecFlatAngles( 0.0f, vecViewAngles[1], 0.0f );
-		vec3_t vecFlatForward;
-		gEngfuncs.pfnAngleVectors( vecFlatAngles, vecFlatForward, NULL, NULL );
-		VectorMA( vecBaseOrigin, totalForwardOffset, vecFlatForward, vecBaseOrigin );
+		float backRatio = ( -s_flSmoothFwdVel - 30.0f ) / 180.0f;
+		if( backRatio > 1.0f ) backRatio = 1.0f;
+		totalForwardOffset += cl_firstperson_body_back_offset->value * backRatio;
 	}
+
+	if( totalForwardOffset != 0.0f )
+		VectorMA( vecBaseOrigin, totalForwardOffset, vecFlatForward, vecBaseOrigin );
 
 	if( cl_firstperson_body_z && cl_firstperson_body_z->value != 0.0f )
 		vecBaseOrigin[2] += cl_firstperson_body_z->value;
@@ -310,7 +344,7 @@ static void UpdateFirstPersonBody( void )
 	g_PlayerFP.curstate.body = 0;
 	g_PlayerFP.curstate.movetype = MOVETYPE_NONE;
 	g_PlayerFP.curstate.solid = SOLID_NOT;
-	g_PlayerFP.curstate.framerate = 1.0f;
+	g_PlayerFP.curstate.framerate = ( s_flSmoothSpeed2D > 330.0f ) ? 1.15f : 1.0f;
 
 	// Posicion y orientacion limpias sincronizadas con la camara
 	VectorCopy( vecBaseOrigin, g_PlayerFP.origin );
@@ -353,29 +387,40 @@ static void UpdateFirstPersonBody( void )
 	if( seqJump < 0 ) seqJump = FindSequenceByName( mod, "hop" );
 	if( seqJump < 0 ) seqJump = FindSequenceBySub( mod, "jump" );
 
+	int seqCrouchIdle = FindSequenceByName( mod, "crouch_idle" );
+	if( seqCrouchIdle < 0 ) seqCrouchIdle = FindSequenceByName( mod, "duck_idle" );
+	if( seqCrouchIdle < 0 ) seqCrouchIdle = FindSequenceByName( mod, "crouch" );
+	if( seqCrouchIdle < 0 ) seqCrouchIdle = FindSequenceBySub( mod, "crouch" );
+
+	int seqCrouchWalk = FindSequenceByName( mod, "crouch_walk" );
+	if( seqCrouchWalk < 0 ) seqCrouchWalk = FindSequenceByName( mod, "crouchwalk" );
+	if( seqCrouchWalk < 0 ) seqCrouchWalk = FindSequenceByName( mod, "crouch_run" );
+	if( seqCrouchWalk < 0 ) seqCrouchWalk = FindSequenceByName( mod, "crouchrun" );
+	if( seqCrouchWalk < 0 ) seqCrouchWalk = FindSequenceByName( mod, "crouch_move" );
+	if( seqCrouchWalk < 0 ) seqCrouchWalk = FindSequenceByName( mod, "duck_walk" );
+	if( seqCrouchWalk < 0 ) seqCrouchWalk = FindSequenceByName( mod, "duckwalk" );
+	if( seqCrouchWalk < 0 ) seqCrouchWalk = FindSequenceByName( mod, "crouch2" );
+	if( seqCrouchWalk < 0 ) seqCrouchWalk = FindSequenceBySub( mod, "crouch_w" );
+	if( seqCrouchWalk < 0 ) seqCrouchWalk = FindSequenceBySub( mod, "crouch_r" );
+	if( seqCrouchWalk < 0 ) seqCrouchWalk = FindSequenceBySub( mod, "crouch_m" );
+	if( seqCrouchWalk < 0 ) seqCrouchWalk = FindSequenceBySub( mod, "duck_w" );
+	if( seqCrouchWalk < 0 ) seqCrouchWalk = FindOtherCrouchSeq( mod, seqCrouchIdle );
+
 	int targetSeq = seqIdle;
+	bool bIsJumpSeq = false;
 	if( bDucking )
 	{
-		int seqCrouchWalk = FindSequenceByName( mod, "crouch_walk" );
-		if( seqCrouchWalk < 0 ) seqCrouchWalk = FindSequenceByName( mod, "crouch_run" );
-		if( seqCrouchWalk < 0 ) seqCrouchWalk = FindSequenceByName( mod, "duck_walk" );
-		if( seqCrouchWalk < 0 ) seqCrouchWalk = FindSequenceBySub( mod, "crouch_w" );
-		if( seqCrouchWalk < 0 ) seqCrouchWalk = FindSequenceBySub( mod, "crouch_r" );
-
-		int seqCrouchIdle = FindSequenceByName( mod, "crouch_idle" );
-		if( seqCrouchIdle < 0 ) seqCrouchIdle = FindSequenceByName( mod, "crouch" );
-		if( seqCrouchIdle < 0 ) seqCrouchIdle = FindSequenceBySub( mod, "crouch" );
-
-		if( s_flSmoothSpeed2D > 20.0f && seqCrouchWalk >= 0 )
+		if( s_flSmoothSpeed2D > 18.0f && seqCrouchWalk >= 0 )
 			targetSeq = seqCrouchWalk;
 		else if( seqCrouchIdle >= 0 )
 			targetSeq = seqCrouchIdle;
 	}
-	else if( bInAir && seqJump >= 0 )
+	else if( s_bInAir && seqJump >= 0 )
 	{
 		targetSeq = seqJump;
+		bIsJumpSeq = true;
 	}
-	else if( s_flSmoothSpeed2D > 260.0f && seqRun2 >= 0 )
+	else if( s_flSmoothSpeed2D > 200.0f && seqRun2 >= 0 )
 	{
 		targetSeq = seqRun2;
 	}
@@ -392,9 +437,9 @@ static void UpdateFirstPersonBody( void )
 		s_flAnimTime = flNow;
 	}
 
-	// Si una secuencia de caminar/correr no tiene flag STUDIO_LOOPING (1), reiniciarla manualmente al terminar
+	// Solo hacer loop manual en secuencias de movimiento (NO en salto) si el modelo no trae STUDIO_LOOPING
 	studiohdr_t *phdr = (studiohdr_t *)IEngineStudio.Mod_Extradata( mod );
-	if( phdr && targetSeq >= 0 && targetSeq < phdr->numseq )
+	if( !bIsJumpSeq && phdr && targetSeq >= 0 && targetSeq < phdr->numseq )
 	{
 		mstudioseqdesc_t *pseqdesc = (mstudioseqdesc_t *)( (byte *)phdr + phdr->seqindex ) + targetSeq;
 		if( !( pseqdesc->flags & 1 ) && pseqdesc->numframes > 1 && pseqdesc->fps > 0.0f )
@@ -417,8 +462,8 @@ static void UpdateFirstPersonBody( void )
 	if( !s_bInfoReported )
 	{
 		s_bInfoReported = true;
-		gEngfuncs.Con_Printf( "[legs] OK modelo cargado: index=%d numseq=%d idle=%d walk=%d run=%d jump=%d\n",
-			modelindex, phdr ? phdr->numseq : -1, seqIdle, seqRun1, seqRun2, seqJump );
+		gEngfuncs.Con_Printf( "[legs] OK modelo cargado: index=%d numseq=%d idle=%d walk=%d run=%d jump=%d crouch_idle=%d crouch_walk=%d\n",
+			modelindex, phdr ? phdr->numseq : -1, seqIdle, seqRun1, seqRun2, seqJump, seqCrouchIdle, seqCrouchWalk );
 		if( phdr )
 		{
 			mstudioseqdesc_t *pseq = (mstudioseqdesc_t *)( (byte *)phdr + phdr->seqindex );
