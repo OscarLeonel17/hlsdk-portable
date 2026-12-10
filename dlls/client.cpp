@@ -57,6 +57,7 @@ extern int g_teamplay;
 void LinkUserMessages( void );
 extern void Player_SetSprinting( CBasePlayer *pPlayer, BOOL bSprinting );
 extern void Player_OnCheckpointRespawn( CBasePlayer *pPlayer );
+extern void Player_DoCounterAttack( CBasePlayer *pPlayer );
 
 /*
  * used by kill command and disconnect command
@@ -617,6 +618,16 @@ void ClientCommand( edict_t *pEntity )
 		CBasePlayer *pPlayer = GetClassPtr( (CBasePlayer *)pev );
 		if( pPlayer )
 			Player_OnCheckpointRespawn( pPlayer );
+	}
+	else if( FStrEq( pcmd, "+contrattack" ) || FStrEq( pcmd, "contrattack" ) )
+	{
+		CBasePlayer *pPlayer = GetClassPtr( (CBasePlayer *)pev );
+		if( pPlayer )
+			Player_DoCounterAttack( pPlayer );
+	}
+	else if( FStrEq( pcmd, "-contrattack" ) )
+	{
+		return;
 	}
 	else if( g_pGameRules->ClientCommand( GetClassPtr( (CBasePlayer *)pev ), pcmd ) )
 	{
