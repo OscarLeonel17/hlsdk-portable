@@ -36,6 +36,7 @@
 #include "game.h"
 #include "pm_shared.h"
 #include "hltv.h"
+#include "studio.h"
 
 // #define DUCKFIX
 
@@ -122,6 +123,285 @@ void Player_SetSprinting( CBasePlayer *pPlayer, BOOL bSprinting )
 	else
 		pPlayer->pev->maxspeed = 0.0f;
 }
+BOOL Player_IsSprinting( CBasePlayer *pPlayer )
+{
+	if( !pPlayer )
+		return FALSE;
+
+	return g_bPlayerSprinting[ PendingSwitchSlot( pPlayer ) ];
+}
+
+// ---------------------------------------------------------------------------
+// Contraataque instantaneo con palanca (+contrattack)
+// ---------------------------------------------------------------------------
+#define COUNTER_WINDOW_TIME     2.0f
+#define COUNTER_COOLDOWN_TIME   10.0f
+#define COUNTER_DETECT_RADIUS   150.0f
+#define COUNTER_HIT_RADIUS      150.0f
+#define COUNTER_DAMAGE          650.0f
+#define COUNTER_SEQ_CONTRATTACK 9
+
+static BOOL  g_bContraBtnShown[33];
+static float g_flContraWindowEnd[33];
+static float g_flContraCooldownEnd[33];
+static BOOL  g_bContraActive[33];
+static float g_flContraEndTime[33];
+static CBasePlayerItem *g_pContraPrevWeapon[33];
+
+static float Player_GetCrowbarSeqDuration( int iSeq, float flFallback )
+{
+	static bool s_bLoaded = false;
+	static float s_flDurations[32];
+
+	if( !s_bLoaded )
+	{
+		s_bLoaded = true;
+		for( int i = 0; i < 32; i++ )
+			s_flDurations[i] = 0.0f;
+
+		int iLen = 0;
+		byte *pFile = LOAD_FILE_FOR_ME( "models/v_crowbar.mdl", &iLen );
+		if( pFile )
+		{
+			if( iLen >= (int)sizeof( studiohdr_t ) )
+			{
+				studiohdr_t *phdr = (studiohdr_t *)pFile;
+				if( phdr->id == 0x54534449 && phdr->numseq > 0 && phdr->seqindex > 0 &&
+				    phdr->seqindex + phdr->numseq * (int)sizeof( mstudioseqdesc_t ) <= iLen )
+				{
+					mstudioseqdesc_t *pseq = (mstudioseqdesc_t *)( pFile + phdr->seqindex );
+					int count = ( phdr->numseq < 32 ) ? phdr->numseq : 32;
+					for( int i = 0; i < count; i++ )
+					{
+						if( pseq[i].fps > 0.0f && pseq[i].numframes > 0 )
+							s_flDurations[i] = (float)pseq[i].numframes / pseq[i].fps;
+					}
+				}
+			}
+			FREE_FILE( pFile );
+		}
+	}
+
+	if( iSeq >= 0 && iSeq < 32 && s_flDurations[iSeq] > 0.05f )
+		return s_flDurations[iSeq];
+
+	return flFallback;
+}
+static void Player_ShowContraHud( CBasePlayer *pPlayer, const char *pszText, float flHoldTime, int r, int g, int b )
+{
+	if( !pPlayer || !pszText )
+		return;
+
+	hudtextparms_t textparms;
+	memset( &textparms, 0, sizeof( textparms ) );
+	textparms.x = -1.0f;
+	textparms.y = 0.62f;
+	textparms.effect = 0;
+	textparms.r1 = r; textparms.g1 = g; textparms.b1 = b; textparms.a1 = 255;
+	textparms.r2 = 255; textparms.g2 = 255; textparms.b2 = 255; textparms.a2 = 255;
+	textparms.fadeinTime = 0.04f;
+	textparms.fadeoutTime = 0.25f;
+	textparms.holdTime = flHoldTime;
+	textparms.fxTime = 0.2f;
+	textparms.channel = 3;
+	UTIL_HudMessage( pPlayer, textparms, pszText );
+}
+static void ResetCounterAttack( CBasePlayer *pPlayer )
+{
+	if( !pPlayer )
+		return;
+
+	int slot = PendingSwitchSlot( pPlayer );
+	if( g_bContraBtnShown[slot] )
+		CLIENT_COMMAND( pPlayer->edict(), "_contra_btn_hide\n" );
+
+	g_bContraBtnShown[slot] = FALSE;
+	g_flContraWindowEnd[slot] = 0.0f;
+	g_flContraCooldownEnd[slot] = 0.0f;
+	g_bContraActive[slot] = FALSE;
+	g_flContraEndTime[slot] = 0.0f;
+	g_pContraPrevWeapon[slot] = NULL;
+}
+
+static void UpdateCounterAttack( CBasePlayer *pPlayer )
+{
+	if( !pPlayer )
+		return;
+
+	int slot = PendingSwitchSlot( pPlayer );
+	float flNow = gpGlobals->time;
+
+	if( g_bContraBtnShown[slot] && flNow >= g_flContraWindowEnd[slot] )
+	{
+		g_bContraBtnShown[slot] = FALSE;
+		g_flContraWindowEnd[slot] = 0.0f;
+		g_flContraCooldownEnd[slot] = flNow + COUNTER_COOLDOWN_TIME;
+		CLIENT_COMMAND( pPlayer->edict(), "_contra_btn_hide\n" );
+	}
+
+	if( g_bContraActive[slot] && flNow >= g_flContraEndTime[slot] )
+	{
+		CBasePlayerItem *pPrev = g_pContraPrevWeapon[slot];
+		g_bContraActive[slot] = FALSE;
+		g_flContraEndTime[slot] = 0.0f;
+		g_pContraPrevWeapon[slot] = NULL;
+
+		if( pPrev && PlayerOwnsItem( pPlayer, pPrev ) && pPrev->CanDeploy() )
+		{
+			pPlayer->m_pActiveItem = pPrev;
+			pPrev->pev->oldbuttons = 1;
+			pPrev->Deploy();
+			pPrev->pev->oldbuttons = 0;
+			pPrev->UpdateItemInfo();
+		}
+		else
+		{
+			pPlayer->pev->viewmodel = 0;
+			pPlayer->pev->weaponmodel = 0;
+		}
+	}
+}
+
+static void Player_TryTriggerCounter( CBasePlayer *pPlayer, entvars_t *pevInflictor, entvars_t *pevAttacker )
+{
+	if( !pPlayer || !pPlayer->IsAlive() )
+		return;
+
+	int slot = PendingSwitchSlot( pPlayer );
+	if( g_bContraActive[slot] || g_bContraBtnShown[slot] )
+		return;
+
+	if( gpGlobals->time < g_flContraCooldownEnd[slot] )
+		return;
+
+	if( !pPlayer->HasPlayerItemFromID( WEAPON_CROWBAR ) )
+		return;
+
+	if( !pPlayer->m_pActiveItem || pPlayer->m_pActiveItem->m_iId == WEAPON_CROWBAR )
+		return;
+
+	CBaseEntity *pAttacker = pevAttacker ? CBaseEntity::Instance( pevAttacker ) : NULL;
+	if( !pAttacker && pevInflictor )
+		pAttacker = CBaseEntity::Instance( pevInflictor );
+
+	if( !pAttacker || pAttacker == pPlayer )
+		return;
+
+	if( !pAttacker->MyMonsterPointer() || !pAttacker->IsAlive() || pAttacker->pev->takedamage == DAMAGE_NO )
+		return;
+
+	if( ( pAttacker->Center() - pPlayer->Center() ).Length() > COUNTER_DETECT_RADIUS )
+		return;
+
+	g_bContraBtnShown[slot] = TRUE;
+	g_flContraWindowEnd[slot] = gpGlobals->time + COUNTER_WINDOW_TIME;
+	CLIENT_COMMAND( pPlayer->edict(), "_contra_btn_show\n" );
+	EMIT_SOUND_DYN( ENT( pPlayer->pev ), CHAN_STATIC, "misc/contra_alerta.wav", 1.0f, ATTN_NONE, 0, PITCH_NORM );
+	Player_ShowContraHud( pPlayer, "CONTRATACA YA!", 2.0f, 255, 210, 40 );
+}
+
+void Player_DoCounterAttack( CBasePlayer *pPlayer )
+{
+	if( !pPlayer || !pPlayer->IsAlive() )
+		return;
+
+	int slot = PendingSwitchSlot( pPlayer );
+	if( !g_bContraBtnShown[slot] || g_bContraActive[slot] )
+		return;
+
+	if( gpGlobals->time >= g_flContraWindowEnd[slot] )
+	{
+		g_bContraBtnShown[slot] = FALSE;
+		g_flContraWindowEnd[slot] = 0.0f;
+		g_flContraCooldownEnd[slot] = gpGlobals->time + COUNTER_COOLDOWN_TIME;
+		CLIENT_COMMAND( pPlayer->edict(), "_contra_btn_hide\n" );
+		Player_ShowContraHud( pPlayer, "Fail :V", 3.0f, 255, 60, 60 );
+		return;
+	}
+
+	if( !pPlayer->HasPlayerItemFromID( WEAPON_CROWBAR ) )
+		return;
+
+	if( !pPlayer->m_pActiveItem || pPlayer->m_pActiveItem->m_iId == WEAPON_CROWBAR )
+		return;
+
+	g_bContraBtnShown[slot] = FALSE;
+	g_flContraWindowEnd[slot] = 0.0f;
+	g_flContraCooldownEnd[slot] = gpGlobals->time + COUNTER_COOLDOWN_TIME;
+	CLIENT_COMMAND( pPlayer->edict(), "_contra_btn_hide\n" );
+	CLIENT_COMMAND( pPlayer->edict(), "_contra_cancel_aim\n" );
+
+	ClearPendingSwitch( pPlayer );
+
+	CBasePlayerItem *pPrev = pPlayer->m_pActiveItem;
+	g_pContraPrevWeapon[slot] = pPrev;
+	pPrev->Holster();
+	pPlayer->m_pActiveItem = NULL;
+
+	pPlayer->pev->viewmodel = MAKE_STRING( "models/v_crowbar.mdl" );
+	pPlayer->pev->weaponmodel = MAKE_STRING( "models/p_crowbar.mdl" );
+	pPlayer->pev->weaponanim = COUNTER_SEQ_CONTRATTACK;
+
+	MESSAGE_BEGIN( MSG_ONE, SVC_WEAPONANIM, NULL, pPlayer->pev );
+		WRITE_BYTE( COUNTER_SEQ_CONTRATTACK );
+		WRITE_BYTE( 0 );
+	MESSAGE_END();
+
+	pPlayer->SetAnimation( PLAYER_ATTACK1 );
+	EMIT_SOUND_DYN( ENT( pPlayer->pev ), CHAN_WEAPON, "weapons/Crowbar/contrattack.wav", 1.0f, ATTN_NORM, 0, PITCH_NORM );
+
+	// Sacudida de camara estilo ataque rapido
+	UTIL_ScreenShake( pPlayer->pev->origin, 10.0f, 150.0f, 0.35f, 64.0f );
+	pPlayer->pev->punchangle.x -= 6.0f;
+	pPlayer->pev->punchangle.z += 4.0f;
+
+	// Golpea al NPC vivo mas cercano dentro del radio, sin depender de donde mires
+	CBaseEntity *pTarget = NULL;
+	CBaseEntity *pSearch = NULL;
+	float flBestDist = COUNTER_HIT_RADIUS + 1.0f;
+
+	while( ( pSearch = UTIL_FindEntityInSphere( pSearch, pPlayer->Center(), COUNTER_HIT_RADIUS ) ) != NULL )
+	{
+		if( pSearch == pPlayer )
+			continue;
+		if( !pSearch->MyMonsterPointer() || !pSearch->IsAlive() || pSearch->pev->takedamage == DAMAGE_NO )
+			continue;
+
+		float flDist = ( pSearch->Center() - pPlayer->Center() ).Length();
+		if( flDist < flBestDist )
+		{
+			flBestDist = flDist;
+			pTarget = pSearch;
+		}
+	}
+
+    if( pTarget )
+	{
+		Vector vecDir = ( pTarget->Center() - pPlayer->Center() );
+		if( vecDir.Length() > 0.01f )
+			vecDir = vecDir.Normalize();
+		else
+			vecDir = gpGlobals->v_forward;
+
+		SpawnBlood( pTarget->Center(), pTarget->BloodColor(), COUNTER_DAMAGE );
+		pTarget->TakeDamage( pPlayer->pev, pPlayer->pev, COUNTER_DAMAGE, DMG_CLUB );
+
+		if( pTarget->IsAlive() || pTarget->pev->movetype == MOVETYPE_STEP || pTarget->pev->movetype == MOVETYPE_WALK )
+			pTarget->pev->velocity = pTarget->pev->velocity + vecDir * 350.0f + Vector( 0.0f, 0.0f, 140.0f );
+
+		EMIT_SOUND_DYN( ENT( pPlayer->pev ), CHAN_ITEM, "weapons/cbar_hitbod1.wav", 1.0f, ATTN_NORM, 0, PITCH_NORM );
+		Player_ShowContraHud( pPlayer, "Good", 1.8f, 80, 255, 100 );
+	}
+	else
+	{
+		Player_ShowContraHud( pPlayer, "Fail :V", 3.0f, 255, 60, 60 );
+	}
+
+	float flDur = Player_GetCrowbarSeqDuration( COUNTER_SEQ_CONTRATTACK, 0.55f );
+	g_bContraActive[slot] = TRUE;
+	g_flContraEndTime[slot] = gpGlobals->time + flDur;
+	pPlayer->m_flNextAttack = UTIL_WeaponTimeBase() + flDur;
+}
 void Player_OnCheckpointRespawn( CBasePlayer *pPlayer )
 {
 	if( !pPlayer || !pPlayer->IsAlive() )
@@ -153,6 +433,7 @@ static void ResetSprintAndRegen( CBasePlayer *pPlayer )
 	pPlayer->pev->maxspeed = 0.0f;
 	g_flRespawnUnfreezeTime[slot] = 0.0f;
 	pPlayer->EnableControl( TRUE );
+	ResetCounterAttack( pPlayer );
 }
 
 static void UpdateSprintAndRegen( CBasePlayer *pPlayer )
@@ -171,7 +452,9 @@ static void UpdateSprintAndRegen( CBasePlayer *pPlayer )
 		g_flRespawnUnfreezeTime[slot] = 0.0f;
 		pPlayer->EnableControl( TRUE );
 	}
-
+	
+    UpdateCounterAttack( pPlayer );
+    
 	// 1. Control de velocidad y gasto de bateria HEV al usar +supercorrer
 	if( g_bPlayerSprinting[slot] )
 	{
@@ -270,7 +553,31 @@ static BOOL PlayerOwnsItem( CBasePlayer *pPlayer, CBasePlayerItem *pItem )
 	}
 	return FALSE;
 }
+static float Player_GetModelSeqDuration( const char *szModel, int iSeq, float flFallback )
+{
+	if( !szModel || !szModel[0] || iSeq < 0 )
+		return flFallback;
 
+	float flDur = flFallback;
+	int iLen = 0;
+	byte *pFile = LOAD_FILE_FOR_ME( (char *)szModel, &iLen );
+	if( pFile )
+	{
+		if( iLen >= (int)sizeof( studiohdr_t ) )
+		{
+			studiohdr_t *phdr = (studiohdr_t *)pFile;
+			if( phdr->id == 0x54534449 && iSeq < phdr->numseq && phdr->seqindex > 0 &&
+			    phdr->seqindex + phdr->numseq * (int)sizeof( mstudioseqdesc_t ) <= iLen )
+			{
+				mstudioseqdesc_t *pseq = (mstudioseqdesc_t *)( pFile + phdr->seqindex );
+				if( pseq[iSeq].fps > 0.0f && pseq[iSeq].numframes > 0 )
+					flDur = (float)pseq[iSeq].numframes / pseq[iSeq].fps;
+			}
+		}
+		FREE_FILE( pFile );
+	}
+	return flDur;
+}
 static void StartDelayedSwitch( CBasePlayer *pPlayer, CBasePlayerItem *pItem )
 {
 	int slot = PendingSwitchSlot( pPlayer );
@@ -320,13 +627,25 @@ static void StartDelayedSwitch( CBasePlayer *pPlayer, CBasePlayerItem *pItem )
 	// Mientras se guarda, el arma vieja no debe "despertar" ni poner su animacion idle.
 	// Cada arma pone su propio tiempo en Holster() (algunas 0.5s, menos que el cambio),
 	// asi que lo fijamos aqui por encima del tiempo de cambio.
-	pPlayer->m_flNextAttack = UTIL_WeaponTimeBase() + SWITCH_HOLSTER_TIME + 0.15f;
+float flHolsterTime = 0.04f;
+	if( iHolsterAnim >= 0 && oldViewModel )
+	{
+		flHolsterTime = Player_GetModelSeqDuration( STRING( oldViewModel ), iHolsterAnim, SWITCH_HOLSTER_TIME );
+		if( flHolsterTime > 0.04f )
+			flHolsterTime -= 0.03f;
+		if( flHolsterTime < 0.20f )
+			flHolsterTime = 0.20f;
+		if( flHolsterTime > 0.85f )
+			flHolsterTime = 0.85f;
+	}
+
+	pPlayer->m_flNextAttack = UTIL_WeaponTimeBase() + flHolsterTime + 0.15f;
 	CBasePlayerWeapon *pOld = (CBasePlayerWeapon *)pPlayer->m_pActiveItem->GetWeaponPtr();
 	if( pOld )
 		pOld->m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 2.0f;
 
 	g_pPendingSwitchItem[slot] = pItem;
-	g_flPendingSwitchTime[slot] = gpGlobals->time + SWITCH_HOLSTER_TIME;
+	g_flPendingSwitchTime[slot] = gpGlobals->time + flHolsterTime;
 }
 
 // Global Savedata for player
@@ -766,6 +1085,8 @@ int CBasePlayer::TakeDamage( entvars_t *pevInflictor, entvars_t *pevAttacker, fl
 	{
 		int slot = PendingSwitchSlot( this );
 		g_flPlayerLastDamage[slot] = gpGlobals->time;
+		if( IsAlive() )
+			Player_TryTriggerCounter( this, pevInflictor, pevAttacker );
 	}
 	// reset damage time countdown for each type of time based damage player just sustained
 	{
@@ -3379,6 +3700,8 @@ void CBasePlayer::Precache( void )
 	PRECACHE_SOUND( "gordon/armor_empty.wav");
 	PRECACHE_SOUND( "player/breathe1.wav" );
 	PRECACHE_SOUND( "misc/headshot.wav" );
+	PRECACHE_SOUND( "weapons/Crowbar/contrattack.wav" );
+	PRECACHE_SOUND( "misc/contra_alerta.wav" );
 
 	m_iTrain |= TRAIN_NEW;
 
@@ -3484,6 +3807,7 @@ int slot = PendingSwitchSlot( this );
 	g_bPlayerWasLowHP[slot] = FALSE;
 	g_flRespawnUnfreezeTime[slot] = 0.0f;
 	STOP_SOUND( ENT( pev ), CHAN_STATIC, "player/breathe1.wav" );
+	ResetCounterAttack( this );
 
 	return status;
 }
@@ -3516,7 +3840,8 @@ void CBasePlayer::SelectNextItem( int iItem )
 		m_pActiveItem->m_pNext = NULL;
 		m_rgpPlayerItems[iItem] = pItem;
 	}
-
+    if( g_bContraActive[ PendingSwitchSlot( this ) ] )
+		return;
 	ResetAutoaim();
 
 	// FIX, this needs to queue them up and delay
@@ -3601,7 +3926,8 @@ void CBasePlayer::SelectLastItem( void )
 
 	if( !m_pLastItem->CanDeploy())
 		return;
-
+    if( g_bContraActive[ PendingSwitchSlot( this ) ] )
+		return;
 	ResetAutoaim();
 
 	// Mismo cambio con animacion de guardado que SelectItem
@@ -4261,7 +4587,8 @@ Called every frame by the player PreThink
 ============
 */
 void CBasePlayer::ItemPreFrame()
-{
+{  if( g_bContraActive[ PendingSwitchSlot( this ) ] )
+		return;
 #if CLIENT_WEAPONS
 	if( m_flNextAttack > 0 )
 #else
@@ -4285,7 +4612,8 @@ Called every frame by the player PostThink
 ============
 */
 void CBasePlayer::ItemPostFrame()
-{
+{   if( g_bContraActive[ PendingSwitchSlot( this ) ] )
+		return;
 	int iPend = PendingSwitchSlot( this );
 	if ( g_pPendingSwitchItem[iPend] && gpGlobals->time >= g_flPendingSwitchTime[iPend] )
 	{
@@ -4302,7 +4630,14 @@ void CBasePlayer::ItemPostFrame()
 
 			m_pActiveItem->pev->oldbuttons = 1;
 			m_pActiveItem->Deploy();
+			m_pActiveItem->pev->oldbuttons = 1;
+			m_pActiveItem->Deploy();
 			m_pActiveItem->pev->oldbuttons = 0;
+
+			MESSAGE_BEGIN( MSG_ONE, SVC_WEAPONANIM, NULL, pev );
+				WRITE_BYTE( pev->weaponanim );
+				WRITE_BYTE( m_pActiveItem->pev->body );
+			MESSAGE_END();
 		}
 		return;
 	}
