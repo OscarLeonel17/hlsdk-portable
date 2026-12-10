@@ -44,6 +44,88 @@ extern int gmsgShake;
 #define	HUMAN_GIB_COUNT			6
 #define ALIEN_GIB_COUNT			4
 
+// ---------------------------------------------------------------------------
+// Deteccion mejorada de Headshot (cualquier angulo y cualquier NPC)
+// ---------------------------------------------------------------------------
+#define HEADSHOT_RING_SIZE 32
+static edict_t *s_pHeadshotEdicts[HEADSHOT_RING_SIZE];
+static float    s_flHeadshotTimes[HEADSHOT_RING_SIZE];
+static int      s_iHeadshotCursor = 0;
+
+static void RecordHeadshotHit( edict_t *pent )
+{
+	if( !pent )
+		return;
+
+	for( int i = 0; i < HEADSHOT_RING_SIZE; i++ )
+	{
+		if( s_pHeadshotEdicts[i] == pent )
+		{
+			s_flHeadshotTimes[i] = gpGlobals->time;
+			return;
+		}
+	}
+
+	s_pHeadshotEdicts[s_iHeadshotCursor] = pent;
+	s_flHeadshotTimes[s_iHeadshotCursor] = gpGlobals->time;
+	s_iHeadshotCursor = ( s_iHeadshotCursor + 1 ) % HEADSHOT_RING_SIZE;
+}
+
+static BOOL WasRecentHeadshot( edict_t *pent )
+{
+	if( !pent )
+		return FALSE;
+
+	for( int i = 0; i < HEADSHOT_RING_SIZE; i++ )
+	{
+		if( s_pHeadshotEdicts[i] == pent )
+		{
+			BOOL bRecent = ( gpGlobals->time - s_flHeadshotTimes[i] <= 0.05f ) ? TRUE : FALSE;
+			s_pHeadshotEdicts[i] = NULL;
+			s_flHeadshotTimes[i] = 0.0f;
+			return bRecent;
+		}
+	}
+	return FALSE;
+}
+
+static BOOL IsHeadshotHit3D( CBaseMonster *pMonster, TraceResult *ptr )
+{
+	if( !pMonster || !ptr )
+		return FALSE;
+
+	if( ptr->iHitgroup == HITGROUP_HEAD )
+		return TRUE;
+
+	// 1. Cerca de la cabeza/ojos desde cualquier angulo (frente, lado o nuca)
+	Vector vecEye = pMonster->EyePosition();
+	if( ( ptr->vecEndPos - vecEye ).Length() <= 18.0f )
+		return TRUE;
+
+	// 2. Zona superior de la caja del NPC (cubre espalda/casco de soldados, Agrunt, Vortigaunt, Bullsquid, etc.)
+	float flHeight = pMonster->pev->absmax.z - pMonster->pev->absmin.z;
+	float flWidth  = Q_max( pMonster->pev->absmax.x - pMonster->pev->absmin.x,
+	                        pMonster->pev->absmax.y - pMonster->pev->absmin.y );
+
+	if( flHeight <= 26.0f )
+	{
+		// Criaturas bajas (headcrab, etc.): mitad superior cuenta como cabeza
+		if( flHeight > 1.0f && ptr->vecEndPos.z >= pMonster->pev->absmin.z + flHeight * 0.45f )
+			return TRUE;
+	}
+	else
+	{
+		float flHeadRadiusXY = Q_min( 22.0f, Q_max( 14.0f, flWidth * 0.36f ) );
+		Vector vecCenter = pMonster->Center();
+		float flDistXY = ( ptr->vecEndPos - vecCenter ).Length2D();
+
+		if( ptr->vecEndPos.z >= pMonster->pev->absmax.z - flHeight * 0.28f && flDistXY <= flHeadRadiusXY )
+			return TRUE;
+	}
+
+	return FALSE;
+}
+
 
 // HACKHACK -- The gib velocity equations don't work
 void CGib::LimitVelocity( void )
@@ -581,14 +663,23 @@ void CBaseMonster::Killed( entvars_t *pevAttacker, int iGib )
 			EMIT_SOUND_DYN( ENT(pevAttacker), CHAN_STATIC, "misc/critical357.wav", 1.0, ATTN_NONE, 0, PITCH_NORM );
 		}
 
-		// Headshot letal a cualquier NPC: sonido + destello blanco rapido estilo GTA V + texto en pantalla
-		if ( ( pev->flags & FL_MONSTER ) && m_LastHitGroup == HITGROUP_HEAD )
+		// Headshot letal a cualquier NPC desde cualquier angulo: sonido + flash blanco rapido estilo GTA V + texto aleatorio
+		if ( ( pev->flags & FL_MONSTER ) && ( m_LastHitGroup == HITGROUP_HEAD || WasRecentHeadshot( edict() ) ) )
 		{
 			EMIT_SOUND_DYN( ENT(pevAttacker), CHAN_AUTO, "misc/headshot.wav", 1.0, ATTN_NONE, 0, PITCH_NORM );
 
 			if ( pPlayer )
 			{
-				UTIL_ScreenFade( pPlayer, Vector( 255, 255, 255 ), 0.18f, 0.02f, 85, FFADE_IN );
+				UTIL_ScreenFade( pPlayer, Vector( 255, 255, 255 ), 0.18f, 0.02f, 95, FFADE_IN );
+
+				static const char *szHeadshotMsgs[5] =
+				{
+					"Buen tiro",
+					"Ufff terminator",
+					"HEADSHOT",
+					"Asu madre!",
+					"Buen Disparo!"
+				};
 
 				hudtextparms_t textparms;
 				memset( &textparms, 0, sizeof( textparms ) );
@@ -599,10 +690,10 @@ void CBaseMonster::Killed( entvars_t *pevAttacker, int iGib )
 				textparms.r2 = 255; textparms.g2 = 220; textparms.b2 = 120; textparms.a2 = 255;
 				textparms.fadeinTime = 0.05f;
 				textparms.fadeoutTime = 0.35f;
-				textparms.holdTime = 0.65f;
+				textparms.holdTime = 1.15f;
 				textparms.fxTime = 0.25f;
 				textparms.channel = 2;
-				UTIL_HudMessage( pPlayer, textparms, "BUEN TIRO!" );
+				UTIL_HudMessage( pPlayer, textparms, szHeadshotMsgs[ RANDOM_LONG( 0, 4 ) ] );
 			}
 		}
 	}
@@ -1388,9 +1479,19 @@ void CBaseMonster::TraceAttack( entvars_t *pevAttacker, float flDamage, Vector v
 			}
 		}
 
-		m_LastHitGroup = ptr->iHitgroup;
+		int iEffectiveHitGroup = ptr->iHitgroup;
+		if ( pevAttacker && pevAttacker != pev && FClassnameIs( pevAttacker, "player" ) && !( bitsDamageType & DMG_BLAST ) )
+		{
+			if ( IsHeadshotHit3D( this, ptr ) )
+			{
+				iEffectiveHitGroup = HITGROUP_HEAD;
+				RecordHeadshotHit( edict() );
+			}
+		}
 
-		switch( ptr->iHitgroup )
+		m_LastHitGroup = iEffectiveHitGroup;
+
+		switch( iEffectiveHitGroup )
 		{
 		case HITGROUP_GENERIC:
 			break;
