@@ -501,6 +501,11 @@ public:
 	void PrimaryAttack( void );
 	void SecondaryAttack( void );
 	float m_flChargeStart;
+	int m_iChargeState;
+	float m_flChargeAnimEnd;
+	int m_iRunState;
+	float m_flRunStateTime;
+	float m_flAttackAnimEnd;
 	int Swing( int fFirst );
 	BOOL Deploy( void );
 	void Holster( int skiplocal = 0 );
@@ -540,7 +545,7 @@ public:
 	BOOL m_fInZoom;// don't save this. 
 
 	virtual BOOL UseDecrement( void )
-	{
+	{ 
 #if CLIENT_WEAPONS
 		return TRUE;
 #else
@@ -643,7 +648,7 @@ public:
 	int m_iShell;
 
 	virtual BOOL UseDecrement( void )
-	{
+	{ 
 #if CLIENT_WEAPONS
 		return TRUE;
 #else
@@ -991,7 +996,7 @@ public:
 	int m_fJustThrown;
 
 	virtual BOOL UseDecrement( void )
-	{
+	{ 
 #if CLIENT_WEAPONS
 		return TRUE;
 #else
