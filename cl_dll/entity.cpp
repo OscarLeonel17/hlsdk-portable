@@ -32,10 +32,10 @@ extern vec3_t v_origin;
 int g_iAlive = 1;
 
 static cl_entity_t g_PlayerFP;
+static vec3_t s_vecPredictedOrigin( 0.0f, 0.0f, 0.0f );
+static float s_flPredictedTime = -1.0f;
+
 static cvar_t *cl_firstperson_body = NULL;
-// 1 = rechaza al jugador real en HUD_AddEntity (comportamiento anterior). Por defecto 0:
-// rechazarlo hace que el motor descarte tambien sus efectos (p.ej. la linterna).
-static cvar_t *cl_firstperson_body_hide = NULL;
 static cvar_t *cl_firstperson_body_offset = NULL;
 static cvar_t *cl_firstperson_body_crouch_offset = NULL;
 static cvar_t *cl_firstperson_body_back_offset = NULL;
@@ -218,9 +218,6 @@ static void UpdateFirstPersonBody( void )
 	if( !player )
 		return;
 
-	if( !cl_firstperson_body_hide )
-		cl_firstperson_body_hide = gEngfuncs.pfnRegisterVariable( "cl_firstperson_body_hide", "0", FCVAR_ARCHIVE );
-
 	if( !cl_firstperson_body_offset )
 		cl_firstperson_body_offset = gEngfuncs.pfnRegisterVariable( "cl_firstperson_body_offset", "-18", FCVAR_ARCHIVE );
 
@@ -252,11 +249,21 @@ static void UpdateFirstPersonBody( void )
 		return;
 	}
 
+	float flNow = gEngfuncs.GetClientTime();
 	vec3_t vecViewAngles, vecViewOfs, vecRawBaseOrigin, vecBaseOrigin;
 	gEngfuncs.GetViewAngles( vecViewAngles );
 	gEngfuncs.pEventAPI->EV_LocalPlayerViewheight( vecViewOfs );
 
-	if( Length( v_origin ) > 0.01f )
+	// Usar la posicion predicha del frame actual (evita retraso lateral al strafear)
+	if( s_flPredictedTime > 0.0f && ( flNow - s_flPredictedTime ) < 0.1f && Length( s_vecPredictedOrigin ) > 0.01f )
+	{
+		VectorCopy( s_vecPredictedOrigin, vecRawBaseOrigin );
+	}
+	else if( Length( player->origin ) > 0.01f )
+	{
+		VectorCopy( player->origin, vecRawBaseOrigin );
+	}
+	else if( Length( v_origin ) > 0.01f )
 	{
 		VectorSubtract( v_origin, vecViewOfs, vecRawBaseOrigin );
 	}
@@ -274,7 +281,6 @@ static void UpdateFirstPersonBody( void )
 	static float s_flSmoothSpeed2D = 0.0f;
 	static float s_flSmoothFwdVel = 0.0f;
 
-	float flNow = gEngfuncs.GetClientTime();
 	float dt = flNow - s_flPrevVelTime;
 	float deltaVelX = 0.0f;
 	float deltaVelY = 0.0f;
@@ -340,18 +346,35 @@ static void UpdateFirstPersonBody( void )
 	if( cl_firstperson_body_z && cl_firstperson_body_z->value != 0.0f )
 		vecBaseOrigin[2] += cl_firstperson_body_z->value;
 
-	g_PlayerFP = *player;
+	// Inicializar la entidad limpia para no heredar interpolacion, blending ni controladores del player real
+	memset( &g_PlayerFP, 0, sizeof( g_PlayerFP ) );
 	g_PlayerFP.player = 0;
 	g_PlayerFP.index = 0;
 	g_PlayerFP.model = mod;
 	g_PlayerFP.curstate.entityType = ET_NORMAL;
 	g_PlayerFP.curstate.number = 0;
 	g_PlayerFP.curstate.modelindex = ( modelindex > 0 ) ? modelindex : 0;
+	g_PlayerFP.curstate.skin = player->curstate.skin;
+	g_PlayerFP.curstate.colormap = player->curstate.colormap;
+	g_PlayerFP.curstate.scale = 1.0f;
+	g_PlayerFP.curstate.msg_time = flNow;
 	g_PlayerFP.curstate.weaponmodel = 0;
 	g_PlayerFP.curstate.body = 0;
 	g_PlayerFP.curstate.movetype = MOVETYPE_NONE;
 	g_PlayerFP.curstate.solid = SOLID_NOT;
 	g_PlayerFP.curstate.framerate = ( s_flSmoothSpeed2D > 330.0f ) ? 1.15f : 1.0f;
+	g_PlayerFP.curstate.effects = 0;
+	g_PlayerFP.curstate.rendermode = kRenderNormal;
+	g_PlayerFP.curstate.renderamt = 255;
+	g_PlayerFP.curstate.renderfx = kRenderFxNone;
+	g_PlayerFP.curstate.controller[0] = 127;
+	g_PlayerFP.curstate.controller[1] = 127;
+	g_PlayerFP.curstate.controller[2] = 127;
+	g_PlayerFP.curstate.controller[3] = 127;
+	g_PlayerFP.latched.prevcontroller[0] = 127;
+	g_PlayerFP.latched.prevcontroller[1] = 127;
+	g_PlayerFP.latched.prevcontroller[2] = 127;
+	g_PlayerFP.latched.prevcontroller[3] = 127;
 
 	// Posicion y orientacion siempre fijas al centro/adelante mirando con la camara
 	float finalLegYaw = vecViewAngles[1];
@@ -360,17 +383,15 @@ static void UpdateFirstPersonBody( void )
 	VectorCopy( vecBaseOrigin, g_PlayerFP.prevstate.origin );
 	VectorCopy( vecBaseOrigin, g_PlayerFP.latched.prevorigin );
 
-	// No heredar efectos del jugador (linterna, flashes) ni su transparencia
-	g_PlayerFP.curstate.effects = 0;
-	g_PlayerFP.curstate.rendermode = kRenderNormal;
-	g_PlayerFP.curstate.renderamt = 255;
-	g_PlayerFP.curstate.renderfx = kRenderFxNone;
 	g_PlayerFP.angles[0] = 0.0f;
 	g_PlayerFP.angles[1] = finalLegYaw;
 	g_PlayerFP.angles[2] = 0.0f;
 	g_PlayerFP.curstate.angles[0] = 0.0f;
 	g_PlayerFP.curstate.angles[1] = finalLegYaw;
 	g_PlayerFP.curstate.angles[2] = 0.0f;
+	g_PlayerFP.prevstate.angles[0] = 0.0f;
+	g_PlayerFP.prevstate.angles[1] = finalLegYaw;
+	g_PlayerFP.prevstate.angles[2] = 0.0f;
 	g_PlayerFP.latched.prevangles[0] = 0.0f;
 	g_PlayerFP.latched.prevangles[1] = finalLegYaw;
 	g_PlayerFP.latched.prevangles[2] = 0.0f;
@@ -531,7 +552,7 @@ int DLLEXPORT HUD_AddEntity( int type, struct cl_entity_s *ent, const char *mode
 	// each frame every entity passes this function, so the overview hooks 
 	// it to filter the overview entities
 
-	// Procesar nuestra linterna clara antes de filtrar al jugador
+	// Procesar nuestra linterna clara antes de filtrar al jugador (asi la linterna sigue funcionando)
 	UpdateClearFlashlight( ent );
 
 	if( g_iUser1 )
@@ -543,12 +564,8 @@ int DLLEXPORT HUD_AddEntity( int type, struct cl_entity_s *ent, const char *mode
 			return 0;	// don't draw the player we are following in eye
 	}
 
-	// Ocultar el modelo real del jugador (y su p_model) en primera persona cuando player_legs esta activo
-	if( !cl_firstperson_body_hide )
-		cl_firstperson_body_hide = gEngfuncs.pfnRegisterVariable( "cl_firstperson_body_hide", "0", FCVAR_ARCHIVE );
-
+	// Ocultar siempre el modelo real del jugador (y su p_model) en primera persona cuando player_legs esta activo
 	if( cl_firstperson_body && cl_firstperson_body->value > 0.0f &&
-		cl_firstperson_body_hide && cl_firstperson_body_hide->value > 0.0f &&
 		g_iAlive && !g_iUser1 && !CL_IsThirdPerson() )
 	{
 		cl_entity_t *player = gEngfuncs.GetLocalPlayer();
@@ -571,6 +588,8 @@ structure, we need to copy them into the state structure at this point.
 void DLLEXPORT HUD_TxferLocalOverrides( struct entity_state_s *state, const struct clientdata_s *client )
 {
 	VectorCopy( client->origin, state->origin );
+	VectorCopy( client->origin, s_vecPredictedOrigin );
+	s_flPredictedTime = gEngfuncs.GetClientTime();
 
 	// Spectator
 	state->iuser1 = client->iuser1;
@@ -970,245 +989,4 @@ void DLLEXPORT HUD_TempEntUpdate (
 				pTemp->x += pTemp->entity.baseline.origin[0] * (float)frametime;
 				pTemp->y += pTemp->entity.baseline.origin[1] * (float)frametime;
 
-				pTemp->entity.origin[0] = pTemp->x + sin( pTemp->entity.baseline.origin[2] + client_time * pTemp->entity.prevstate.frame ) * ( 10 * pTemp->entity.curstate.framerate );
-				pTemp->entity.origin[1] = pTemp->y + sin( pTemp->entity.baseline.origin[2] + fastFreq + 0.7f ) * ( 8 * pTemp->entity.curstate.framerate );
-				pTemp->entity.origin[2] += pTemp->entity.baseline.origin[2] * frametime;
-			}
-			else if( pTemp->flags & FTENT_SPIRAL )
-			{
-				pTemp->entity.origin[0] += pTemp->entity.baseline.origin[0] * (float)frametime + 8 * sin( client_time * 20 + (size_t)pTemp );
-				pTemp->entity.origin[1] += pTemp->entity.baseline.origin[1] * (float)frametime + 4 * sin( client_time * 30 + (size_t)pTemp );
-				pTemp->entity.origin[2] += pTemp->entity.baseline.origin[2] * (float)frametime;
-			}
-			else 
-			{
-				for( i = 0; i < 3; i++ )
-					pTemp->entity.origin[i] += pTemp->entity.baseline.origin[i] * (float)frametime;
-			}
-			
-			if( pTemp->flags & FTENT_SPRANIMATE )
-			{
-				pTemp->entity.curstate.frame += (float)frametime * pTemp->entity.curstate.framerate;
-				if( pTemp->entity.curstate.frame >= pTemp->frameMax )
-				{
-					pTemp->entity.curstate.frame = pTemp->entity.curstate.frame - (int)( pTemp->entity.curstate.frame );
-
-					if( !( pTemp->flags & FTENT_SPRANIMATELOOP ) )
-					{
-						// this animating sprite isn't set to loop, so destroy it.
-						pTemp->die = client_time;
-						pTemp = pnext;
-						continue;
-					}
-				}
-			}
-			else if( pTemp->flags & FTENT_SPRCYCLE )
-			{
-				pTemp->entity.curstate.frame += frametime * 10;
-				if( pTemp->entity.curstate.frame >= pTemp->frameMax )
-				{
-					pTemp->entity.curstate.frame = pTemp->entity.curstate.frame - (int)( pTemp->entity.curstate.frame );
-				}
-			}
-
-			if( pTemp->flags & FTENT_ROTATE )
-			{
-				pTemp->entity.angles[0] += pTemp->entity.baseline.angles[0] * (float)frametime;
-				pTemp->entity.angles[1] += pTemp->entity.baseline.angles[1] * (float)frametime;
-				pTemp->entity.angles[2] += pTemp->entity.baseline.angles[2] * (float)frametime;
-
-				VectorCopy( pTemp->entity.angles, pTemp->entity.latched.prevangles );
-			}
-
-			if( pTemp->flags & ( FTENT_COLLIDEALL | FTENT_COLLIDEWORLD ) )
-			{
-				vec3_t	traceNormal( 0.0f, 0.0f, 0.0f );
-				float	traceFraction = 1;
-
-				if( pTemp->flags & FTENT_COLLIDEALL )
-				{
-					pmtrace_t pmtrace;
-					physent_t *pe;
-
-					gEngfuncs.pEventAPI->EV_SetTraceHull( 2 );
-
-					gEngfuncs.pEventAPI->EV_PlayerTrace( pTemp->entity.prevstate.origin, pTemp->entity.origin, PM_STUDIO_BOX, -1, &pmtrace );
-
-					if( pmtrace.fraction != 1 )
-					{
-						pe = gEngfuncs.pEventAPI->EV_GetPhysent( pmtrace.ent );
-
-						if( !pmtrace.ent || ( pe->info != pTemp->clientIndex ) )
-						{
-							traceFraction = pmtrace.fraction;
-							VectorCopy( pmtrace.plane.normal, traceNormal );
-
-							if( pTemp->hitcallback )
-							{
-								(*pTemp->hitcallback)( pTemp, &pmtrace );
-							}
-						}
-					}
-				}
-				else if( pTemp->flags & FTENT_COLLIDEWORLD )
-				{
-					pmtrace_t pmtrace;
-
-					gEngfuncs.pEventAPI->EV_SetTraceHull( 2 );
-
-					gEngfuncs.pEventAPI->EV_PlayerTrace( pTemp->entity.prevstate.origin, pTemp->entity.origin, PM_STUDIO_BOX | PM_WORLD_ONLY, -1, &pmtrace );
-
-					if( pmtrace.fraction != 1 )
-					{
-						traceFraction = pmtrace.fraction;
-						VectorCopy( pmtrace.plane.normal, traceNormal );
-
-						if( pTemp->flags & FTENT_SPARKSHOWER )
-						{
-							VectorScale( pTemp->entity.baseline.origin, 0.6f, pTemp->entity.baseline.origin );
-
-							if( Length( pTemp->entity.baseline.origin ) < 10 )
-							{
-								pTemp->entity.baseline.framerate = 0.0;								
-							}
-						}
-
-						if( pTemp->hitcallback )
-						{
-							(*pTemp->hitcallback)( pTemp, &pmtrace );
-						}
-					}
-				}
-				
-				if( traceFraction != 1 )	// Decent collision now, and damping works
-				{
-					float  proj, damp;
-
-					// Place at contact point
-					VectorMA( pTemp->entity.prevstate.origin, traceFraction * (float)frametime, pTemp->entity.baseline.origin, pTemp->entity.origin );
-					// Damp velocity
-					damp = pTemp->bounceFactor;
-					if( pTemp->flags & ( FTENT_GRAVITY | FTENT_SLOWGRAVITY ) )
-					{
-						damp *= 0.5f;
-						if( traceNormal[2] > 0.9f )		// Hit floor?
-						{
-							if( pTemp->entity.baseline.origin[2] <= 0 && pTemp->entity.baseline.origin[2] >= gravity*3 )
-							{
-								damp = 0;		// Stop
-								pTemp->flags &= ~( FTENT_ROTATE | FTENT_GRAVITY | FTENT_SLOWGRAVITY | FTENT_COLLIDEWORLD | FTENT_SMOKETRAIL);
-								pTemp->entity.angles[0] = 0;
-								pTemp->entity.angles[2] = 0;
-							}
-						}
-					}
-
-					if( pTemp->hitSound )
-					{
-						Callback_TempEntPlaySound( pTemp, damp );
-					}
-
-					if( pTemp->flags & FTENT_COLLIDEKILL )
-					{
-						// die on impact
-						pTemp->flags &= ~FTENT_FADEOUT;	
-						pTemp->die = client_time;			
-					}
-					else
-					{
-						// Reflect velocity
-						if( damp != 0 )
-						{
-							proj = DotProduct( pTemp->entity.baseline.origin, traceNormal );
-							VectorMA( pTemp->entity.baseline.origin, -proj * 2, traceNormal, pTemp->entity.baseline.origin );
-							// Reflect rotation (fake)
-
-							pTemp->entity.angles[1] = -pTemp->entity.angles[1];
-						}
-						
-						if( damp != 1 )
-						{
-							VectorScale( pTemp->entity.baseline.origin, damp, pTemp->entity.baseline.origin );
-							VectorScale( pTemp->entity.angles, 0.9, pTemp->entity.angles );
-						}
-					}
-				}
-			}
-
-			if( ( pTemp->flags & FTENT_FLICKER ) && gTempEntFrame == pTemp->entity.curstate.effects )
-			{
-				dlight_t *dl = gEngfuncs.pEfxAPI->CL_AllocDlight(0);
-				VectorCopy( pTemp->entity.origin, dl->origin );
-				dl->radius = 60;
-				dl->color.r = 255;
-				dl->color.g = 120;
-				dl->color.b = 0;
-				dl->die = client_time + 0.01;
-			}
-
-			if( pTemp->flags & FTENT_SMOKETRAIL )
-			{
-				gEngfuncs.pEfxAPI->R_RocketTrail( pTemp->entity.prevstate.origin, pTemp->entity.origin, 1 );
-			}
-
-			if( pTemp->flags & FTENT_GRAVITY )
-				pTemp->entity.baseline.origin[2] += gravity;
-			else if( pTemp->flags & FTENT_SLOWGRAVITY )
-				pTemp->entity.baseline.origin[2] += gravitySlow;
-
-			if( pTemp->flags & FTENT_CLIENTCUSTOM )
-			{
-				if( pTemp->callback )
-				{
-					(*pTemp->callback)( pTemp, frametime, client_time );
-				}
-			}
-
-			// Cull to PVS (not frustum cull, just PVS)
-			if( !( pTemp->flags & FTENT_NOMODEL ) )
-			{
-				if( !Callback_AddVisibleEntity( &pTemp->entity ) )
-				{
-					if( !( pTemp->flags & FTENT_PERSIST ) )
-					{
-						pTemp->die = client_time;			// If we can't draw it this frame, just dump it.
-						pTemp->flags &= ~FTENT_FADEOUT;	// Don't fade out, just die
-					}
-				}
-			}
-		}
-		pTemp = pnext;
-	}
-finish:
-	// Restore state info
-	gEngfuncs.pEventAPI->EV_PopPMStates();
-}
-
-/*
-=================
-HUD_GetUserEntity
-
-If you specify negative numbers for beam start and end point entities, then
-  the engine will call back into this function requesting a pointer to a cl_entity_t 
-  object that describes the entity to attach the beam onto.
-
-Indices must start at 1, not zero.
-=================
-*/
-cl_entity_t DLLEXPORT *HUD_GetUserEntity( int index )
-{
-#if BEAM_TEST
-	// None by default, you would return a valic pointer if you create a client side
-	//  beam and attach it to a client side entity.
-	if( index > 0 && index <= 1 )
-	{
-		return &beams[index];
-	}
-	else
-	{
-		return NULL;
-	}
-#else
-	return NULL;
-#endif
-}
+				pTemp->entity.origin[0] = pTemp->x + sin( pTemp->entity.baseline.origin[2] + client_time * pTemp->entity.prevstate.frame ) * (
