@@ -22,13 +22,23 @@
 #include "player.h"
 #include "gamerules.h"
 
+#if !CLIENT_DLL
+#include "studio.h"
+#endif
+
 #define	CROWBAR_BODYHIT_VOLUME 128
 #define	CROWBAR_WALLHIT_VOLUME 512
 
 LINK_ENTITY_TO_CLASS( weapon_crowbar, CCrowbar )
 
-// Servidor Y cliente (prediccion) deben decidir lo mismo. Antes solo el servidor miraba
-// si era multijugador, y el cliente predecia el ataque secundario (animacion "de la nada").
+#if CLIENT_DLL
+extern "C" int CL_IsSuperSprinting( void );
+extern "C" float CL_GetCrowbarSeqDuration( int iSeq, float flFallback );
+#else
+extern BOOL Player_IsSprinting( CBasePlayer *pPlayer );
+#endif
+
+// Servidor Y cliente (prediccion) deben decidir lo mismo.
 static inline bool CrowbarNoSecondary( void )
 {
 #if CLIENT_DLL
@@ -38,23 +48,82 @@ static inline bool CrowbarNoSecondary( void )
 #endif
 }
 
+static inline bool CrowbarIsSprinting( CBasePlayer *pPlayer )
+{
+#if CLIENT_DLL
+	return CL_IsSuperSprinting() != 0;
+#else
+	return Player_IsSprinting( pPlayer ) != FALSE;
+#endif
+}
+
+static float CrowbarSeqDuration( int iSeq, float flFallback )
+{
+#if CLIENT_DLL
+	return CL_GetCrowbarSeqDuration( iSeq, flFallback );
+#else
+	static bool s_bLoaded = false;
+	static float s_flDurations[32];
+
+	if ( !s_bLoaded )
+	{
+		s_bLoaded = true;
+		for ( int i = 0; i < 32; i++ )
+			s_flDurations[i] = 0.0f;
+
+		int iLen = 0;
+		byte *pFile = LOAD_FILE_FOR_ME( "models/v_crowbar.mdl", &iLen );
+		if ( pFile )
+		{
+			if ( iLen >= (int)sizeof( studiohdr_t ) )
+			{
+				studiohdr_t *phdr = (studiohdr_t *)pFile;
+				if ( phdr->id == 0x54534449 && phdr->numseq > 0 && phdr->seqindex > 0 &&
+				     phdr->seqindex + phdr->numseq * (int)sizeof( mstudioseqdesc_t ) <= iLen )
+				{
+					mstudioseqdesc_t *pseq = (mstudioseqdesc_t *)( pFile + phdr->seqindex );
+					int count = ( phdr->numseq < 32 ) ? phdr->numseq : 32;
+					for ( int i = 0; i < count; i++ )
+					{
+						if ( pseq[i].fps > 0.0f && pseq[i].numframes > 0 )
+							s_flDurations[i] = (float)pseq[i].numframes / pseq[i].fps;
+					}
+				}
+			}
+			FREE_FILE( pFile );
+		}
+	}
+
+	if ( iSeq >= 0 && iSeq < 32 && s_flDurations[iSeq] > 0.05f )
+		return s_flDurations[iSeq];
+
+	return flFallback;
+#endif
+}
+
+// Orden exacto de secuencias en v_crowbar.qc (0..19)
 enum crowbar_e
 {
-	CROWBAR_IDLE = 0,
-	CROWBAR_DRAW,
-	CROWBAR_HOLSTER,
-	CROWBAR_ATTACK1HIT,
-	CROWBAR_ATTACK1MISS,
-	CROWBAR_ATTACK2MISS,
-	CROWBAR_ATTACK2HIT,
-	CROWBAR_ATTACK3MISS,
-#if !CROWBAR_IDLE_ANIM	
-	CROWBAR_ATTACK3HIT
-#else
-	CROWBAR_ATTACK3HIT,
-	CROWBAR_IDLE2,
-	CROWBAR_IDLE3
-#endif
+	CROWBAR_IDLE = 0,          // 0: idle1
+	CROWBAR_DRAW,              // 1: draw
+	CROWBAR_HOLSTER,           // 2: holster
+	CROWBAR_ATTACK1HIT,        // 3: attack1
+	CROWBAR_ATTACK1MISS,       // 4: attack1miss
+	CROWBAR_ATTACK2MISS,       // 5: attack2 (miss2.wav)
+	CROWBAR_ATTACK2HIT,        // 6: attack2hit
+	CROWBAR_ATTACK3MISS,       // 7: attack3 (miss3.wav)
+	CROWBAR_ATTACK3HIT,        // 8: attack3hit
+	CROWBAR_CONTRATTACK,       // 9: contrattack
+	CROWBAR_SATTACKHIT,        // 10: sattackhit
+	CROWBAR_SATTACKMISS,       // 11: sattackmiss
+	CROWBAR_SATTACKCHARGE1,    // 12: sattackcharge_1
+	CROWBAR_IDLE2,             // 13: idle2
+	CROWBAR_SATTACKCHARGEIDLE, // 14: sattackchargeidle
+	CROWBAR_SATTACKCHARGE2,    // 15: sattackcharge_2
+	CROWBAR_IDLE3,             // 16: idle3
+	CROWBAR_RUN1,              // 17: run1
+	CROWBAR_RUNSTART,          // 18: runstart
+	CROWBAR_RUNNED             // 19: runned
 };
 
 void CCrowbar::Spawn()
@@ -81,6 +150,15 @@ void CCrowbar::Precache( void )
 	PRECACHE_SOUND( "weapons/Crowbar/subulawa.wav" );
 	PRECACHE_SOUND( "weapons/Crowbar/subulawa2.wav" );
 	PRECACHE_SOUND( "weapons/Crowbar/cbarkill.wav" );
+	PRECACHE_SOUND( "weapons/Crowbar/contrattack.wav" );
+	PRECACHE_SOUND( "weapons/Crowbar/canto1.wav" );
+	PRECACHE_SOUND( "weapons/Crowbar/PalancaDraw.wav" );
+	PRECACHE_SOUND( "weapons/Crowbar/Attack1.wav" );
+	PRECACHE_SOUND( "weapons/Crowbar/Attack2.wav" );
+	PRECACHE_SOUND( "weapons/Crowbar/Attack3.wav" );
+	PRECACHE_SOUND( "weapons/Crowbar/miss1.wav" );
+	PRECACHE_SOUND( "weapons/Crowbar/miss2.wav" );
+	PRECACHE_SOUND( "weapons/Crowbar/miss3.wav" );
 
 	m_usCrowbar = PRECACHE_EVENT( 1, "events/crowbar.sc" );
 }
@@ -115,12 +193,27 @@ int CCrowbar::AddToPlayer( CBasePlayer *pPlayer )
 BOOL CCrowbar::Deploy()
 {
 	m_flChargeStart = 0;
-	return DefaultDeploy( "models/v_crowbar.mdl", "models/p_crowbar.mdl", CROWBAR_DRAW, "crowbar" );
+	m_iChargeState = 0;
+	m_flChargeAnimEnd = 0;
+	m_iRunState = 0;
+	m_flRunStateTime = 0;
+
+	float flDrawDur = CrowbarSeqDuration( CROWBAR_DRAW, 0.5f );
+	m_flAttackAnimEnd = gpGlobals->time + flDrawDur;
+
+	BOOL bRes = DefaultDeploy( "models/v_crowbar.mdl", "models/p_crowbar.mdl", CROWBAR_DRAW, "crowbar" );
+	m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + flDrawDur + 0.1f;
+	return bRes;
 }
 
 void CCrowbar::Holster( int skiplocal /* = 0 */ )
 {
 	m_flChargeStart = 0;
+	m_iChargeState = 0;
+	m_flChargeAnimEnd = 0;
+	m_iRunState = 0;
+	m_flRunStateTime = 0;
+	m_flAttackAnimEnd = 0;
 #if !CLIENT_DLL
 	STOP_SOUND( ENT(m_pPlayer->pev), CHAN_VOICE, "weapons/Crowbar/subulawa.wav" );
 #endif
@@ -174,6 +267,18 @@ void FindHullIntersection( const Vector &vecSrc, TraceResult &tr, float *mins, f
 
 void CCrowbar::PrimaryAttack()
 {
+	if ( m_flChargeStart > 0 )
+	{
+		m_flChargeStart = 0;
+		m_iChargeState = 0;
+#if !CLIENT_DLL
+		STOP_SOUND( ENT(m_pPlayer->pev), CHAN_VOICE, "weapons/Crowbar/subulawa.wav" );
+#endif
+	}
+
+	// Si estaba corriendo con +supercorrer, interrumpe limpio para golpear
+	m_iRunState = 0;
+
 	if( !Swing( 1 ) )
 	{
 #if !CLIENT_DLL
@@ -211,12 +316,10 @@ int CCrowbar::Swing( int fFirst )
 		UTIL_TraceHull( vecSrc, vecEnd, dont_ignore_monsters, head_hull, ENT( m_pPlayer->pev ), &tr );
 		if( tr.flFraction < 1.0f )
 		{
-			// Calculate the point of intersection of the line (or hull) and the object we hit
-			// This is and approximation of the "best" intersection
 			CBaseEntity *pHit = CBaseEntity::Instance( tr.pHit );
 			if( !pHit || pHit->IsBSPModel() )
 				FindHullIntersection( vecSrc, tr, VEC_DUCK_HULL_MIN, VEC_DUCK_HULL_MAX, m_pPlayer->edict() );
-			vecEnd = tr.vecEndPos;	// This is the point on the actual surface (the hull could have hit space)
+			vecEnd = tr.vecEndPos;
 		}
 	}
 #endif
@@ -233,10 +336,8 @@ int CCrowbar::Swing( int fFirst )
 		{
 			// miss
 			m_flNextPrimaryAttack = GetNextAttackDelay( 0.5 );
-#if CROWBAR_IDLE_ANIM
-			m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + UTIL_SharedRandomFloat( m_pPlayer->random_seed, 10, 15 );
-#endif
-			// player "shoot" animation
+			m_flAttackAnimEnd = gpGlobals->time + 0.50f;
+			m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 0.55f;
 			m_pPlayer->SetAnimation( PLAYER_ATTACK1 );
 		}
 	}
@@ -263,35 +364,28 @@ int CCrowbar::Swing( int fFirst )
 		fDidHit = TRUE;
 		CBaseEntity *pEntity = CBaseEntity::Instance( tr.pHit );
 
-		// play thwack, smack, or dong sound
-                float flVol = 1.0f;
-                int fHitWorld = TRUE;
+		float flVol = 1.0f;
+		int fHitWorld = TRUE;
 
 		if( pEntity )
 		{
 			ClearMultiDamage();
-			// If building with the clientside weapon prediction system,
-			// UTIL_WeaponTimeBase() is always 0 and m_flNextPrimaryAttack is >= -1.0f, thus making
-			// m_flNextPrimaryAttack + 1 < UTIL_WeaponTimeBase() always evaluate to false.
 #if CLIENT_WEAPONS
 			if( ( m_flNextPrimaryAttack + 1.0f == UTIL_WeaponTimeBase() ) || g_pGameRules->IsMultiplayer() )
 #else
 			if( ( m_flNextPrimaryAttack + 1.0f < UTIL_WeaponTimeBase() ) || g_pGameRules->IsMultiplayer() )
 #endif
 			{
-				// first swing does full damage
 				pEntity->TraceAttack( m_pPlayer->pev, gSkillData.plrDmgCrowbar, gpGlobals->v_forward, &tr, DMG_CLUB ); 
 			}
 			else
 			{
-				// subsequent swings do half
 				pEntity->TraceAttack( m_pPlayer->pev, gSkillData.plrDmgCrowbar * 0.5f, gpGlobals->v_forward, &tr, DMG_CLUB ); 
 			}
 			ApplyMultiDamage( m_pPlayer->pev, m_pPlayer->pev );
 
 			if( pEntity->Classify() != CLASS_NONE && pEntity->Classify() != CLASS_MACHINE )
 			{
-				// play thwack or smack sound
 				switch( RANDOM_LONG( 0, 2 ) )
 				{
 				case 0:
@@ -312,6 +406,8 @@ int CCrowbar::Swing( int fFirst )
 #if CROWBAR_FIX_RAPID_CROWBAR
 					m_flNextPrimaryAttack = GetNextAttackDelay(0.25);
 #endif
+					m_flAttackAnimEnd = gpGlobals->time + 0.45f;
+					m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 0.50f;
 					return TRUE;
 				}
 				else
@@ -321,22 +417,15 @@ int CCrowbar::Swing( int fFirst )
 			}
 		}
 
-		// play texture hit sound
-		// UNDONE: Calculate the correct point of intersection when we hit with the hull instead of the line
-
 		if( fHitWorld )
 		{
 			float fvolbar = TEXTURETYPE_PlaySound( &tr, vecSrc, vecSrc + ( vecEnd - vecSrc ) * 2.0f, BULLET_PLAYER_CROWBAR );
 
 			if( g_pGameRules->IsMultiplayer() )
 			{
-				// override the volume here, cause we don't play texture sounds in multiplayer, 
-				// and fvolbar is going to be 0 from the above call.
-
 				fvolbar = 1.0f;
 			}
 
-			// also play crowbar strike
 			switch( RANDOM_LONG( 0, 1 ) )
 			{
 			case 0:
@@ -347,7 +436,6 @@ int CCrowbar::Swing( int fFirst )
 				break;
 			}
 
-			// delay the decal a bit
 			m_trHit = tr;
 		}
 
@@ -361,10 +449,10 @@ int CCrowbar::Swing( int fFirst )
 #else
 		m_flNextPrimaryAttack = GetNextAttackDelay( 0.25f );
 #endif
+		m_flAttackAnimEnd = gpGlobals->time + 0.45f;
+		m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 0.50f;
 	}
-#if CROWBAR_IDLE_ANIM
-	m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + UTIL_SharedRandomFloat( m_pPlayer->random_seed, 10, 15 );
-#endif
+
 	return fDidHit;
 }
 
@@ -373,26 +461,38 @@ void CCrowbar::SecondaryAttack( void )
 	if ( CrowbarNoSecondary() )
 		return;
 
+	m_iRunState = 0;
+
 	if ( m_flChargeStart == 0 )
 	{
 		m_flChargeStart = gpGlobals->time;
+		m_iChargeState = 1;
+		m_flChargeAnimEnd = gpGlobals->time + CrowbarSeqDuration( CROWBAR_SATTACKCHARGE1, 0.50f );
 #if !CLIENT_DLL
 		EMIT_SOUND( ENT(m_pPlayer->pev), CHAN_VOICE, "weapons/Crowbar/subulawa.wav", 1.0, ATTN_NORM );
 #endif
-		SendWeaponAnim( CROWBAR_IDLE );
+		SendWeaponAnim( CROWBAR_SATTACKCHARGE1 );
+	}
+	else if ( m_iChargeState == 1 && gpGlobals->time >= m_flChargeAnimEnd )
+	{
+		m_iChargeState = 2;
+		SendWeaponAnim( CROWBAR_SATTACKCHARGEIDLE );
 	}
 
-	m_flNextSecondaryAttack = UTIL_WeaponTimeBase() + 0.1f;
-	m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 0.05f;
+	m_flNextPrimaryAttack = UTIL_WeaponTimeBase() + 0.1f;
+	m_flNextSecondaryAttack = UTIL_WeaponTimeBase() + 0.05f;
+	m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 0.02f;
 }
 
 void CCrowbar::WeaponIdle( void )
 {
-	// Cuando sueltas el boton para atacar
+	// 1. Cuando sueltas el boton del ataque secundario
 	if ( m_flChargeStart > 0 )
 	{
 		float flChargeTime = gpGlobals->time - m_flChargeStart;
 		m_flChargeStart = 0;
+		m_iChargeState = 0;
+		m_flChargeAnimEnd = 0;
 
 		if ( CrowbarNoSecondary() )
 			return;
@@ -422,15 +522,10 @@ void CCrowbar::WeaponIdle( void )
 			}
 #endif
 
-			if ( tr.flFraction < 1.0f )
-			{
-				SendWeaponAnim( CROWBAR_ATTACK1HIT );
-			}
-			else
-			{
-				SendWeaponAnim( CROWBAR_ATTACK1MISS );
-			}
+			int iHitAnim = ( tr.flFraction < 1.0f ) ? CROWBAR_SATTACKHIT : CROWBAR_SATTACKMISS;
+			float flAnimDur = CrowbarSeqDuration( iHitAnim, 47.0f / 24.0f );
 
+			SendWeaponAnim( iHitAnim );
 			m_pPlayer->SetAnimation( PLAYER_ATTACK1 );
 			m_pPlayer->pev->punchangle.x = -14;
 
@@ -466,24 +561,82 @@ void CCrowbar::WeaponIdle( void )
 			}
 #endif
 
-			// Descanso de 1.0 segundo exacto antes de volver a atacar
+			// Descanso de 1.0 segundo antes de volver a atacar, y protege los 47 frames del golpe
 			m_flNextPrimaryAttack = UTIL_WeaponTimeBase() + 1.0f;
 			m_flNextSecondaryAttack = UTIL_WeaponTimeBase() + 1.0f;
-			m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 1.0f;
+			m_flAttackAnimEnd = gpGlobals->time + flAnimDur;
+			m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + flAnimDur;
 		}
 		else
 		{
 #if !CLIENT_DLL
 			STOP_SOUND( ENT(m_pPlayer->pev), CHAN_VOICE, "weapons/Crowbar/subulawa.wav" );
 #endif
+			SendWeaponAnim( CROWBAR_IDLE );
+			m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + CrowbarSeqDuration( CROWBAR_IDLE, 5.3f );
 		}
 		return;
 	}
 
-	// Reposo normal de la palanca
+	// No interrumpir golpes ni el draw mientras se estan reproduciendo
+	if ( gpGlobals->time < m_flAttackAnimEnd )
+		return;
+
+	// 2. Animaciones de +supercorrer (runstart -> run1 -> runned)
+	bool bRunningNow = ( CrowbarIsSprinting( m_pPlayer ) && m_pPlayer->pev->velocity.Length2D() > 200.0f );
+
+	if ( bRunningNow )
+	{
+		if ( m_iRunState == 0 || m_iRunState == 3 )
+		{
+			SendWeaponAnim( CROWBAR_RUNSTART );
+			m_iRunState = 1;
+			m_flRunStateTime = gpGlobals->time + CrowbarSeqDuration( CROWBAR_RUNSTART, 0.40f );
+			m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 10.0f;
+		}
+		else if ( m_iRunState == 1 && gpGlobals->time >= m_flRunStateTime )
+		{
+			SendWeaponAnim( CROWBAR_RUN1 );
+			m_iRunState = 2;
+			m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 10.0f;
+		}
+		return;
+	}
+	else
+	{
+		if ( m_iRunState == 1 || m_iRunState == 2 )
+		{
+			SendWeaponAnim( CROWBAR_RUNNED );
+			m_iRunState = 3;
+			m_flRunStateTime = gpGlobals->time + CrowbarSeqDuration( CROWBAR_RUNNED, 0.40f );
+			m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 10.0f;
+			return;
+		}
+		else if ( m_iRunState == 3 )
+		{
+			if ( gpGlobals->time >= m_flRunStateTime )
+			{
+				m_iRunState = 0;
+				SendWeaponAnim( CROWBAR_IDLE );
+				m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + CrowbarSeqDuration( CROWBAR_IDLE, 5.3f );
+			}
+			return;
+		}
+	}
+
+	// 3. Reposo normal de la palanca
 	if ( m_flTimeWeaponIdle < UTIL_WeaponTimeBase() )
 	{
-		SendWeaponAnim( CROWBAR_IDLE );
-		m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 70.0f / 25.0f;
+		int iAnim;
+		float flRand = UTIL_SharedRandomFloat( m_pPlayer->random_seed, 0, 1 );
+		if ( flRand > 0.85f )
+			iAnim = CROWBAR_IDLE2;
+		else if ( flRand > 0.70f )
+			iAnim = CROWBAR_IDLE3;
+		else
+			iAnim = CROWBAR_IDLE;
+
+		SendWeaponAnim( iAnim );
+		m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + CrowbarSeqDuration( iAnim, 5.3f );
 	}
 }
