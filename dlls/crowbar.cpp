@@ -78,7 +78,7 @@ static float CrowbarSeqDuration( int iSeq, float flFallback )
 			if ( iLen >= (int)sizeof( studiohdr_t ) )
 			{
 				studiohdr_t *phdr = (studiohdr_t *)pFile;
-				if ( phdr->id == 0x54534449 && phdr->numseq > 0 && phdr->seqindex > 0 &&
+				if ( memcmp( pFile, "IDST", 4 ) == 0 && phdr->numseq > 0 && phdr->seqindex > 0 &&
 				     phdr->seqindex + phdr->numseq * (int)sizeof( mstudioseqdesc_t ) <= iLen )
 				{
 					mstudioseqdesc_t *pseq = (mstudioseqdesc_t *)( pFile + phdr->seqindex );
