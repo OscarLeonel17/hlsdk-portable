@@ -309,20 +309,20 @@ static void UpdateFirstPersonBody( void )
 	s_flSmoothFwdVel += ( rawFwdVel - s_flSmoothFwdVel ) * 0.35f;
 	s_flSmoothSideVel += ( rawSideVel - s_flSmoothSideVel ) * 0.35f;
 
-	// Girar suavemente las piernas hacia donde corres/strafeas (izquierda o derecha)
+	// Girar suavemente las piernas hacia donde corres/strafeas sin exagerar el angulo
 	float targetYawOffset = 0.0f;
 	if( cl_firstperson_body_turn && cl_firstperson_body_turn->value > 0.0f && s_flSmoothSpeed2D > 25.0f )
 	{
 		float refFwd = fabsf( s_flSmoothFwdVel );
-		if( refFwd < 75.0f )
-			refFwd = 75.0f;
+		if( refFwd < 115.0f )
+			refFwd = 115.0f;
 
 		targetYawOffset = -atan2f( s_flSmoothSideVel, refFwd ) * ( 180.0f / 3.14159265f );
 		if( s_flSmoothFwdVel < -30.0f )
 			targetYawOffset = -targetYawOffset * 0.65f;
 
-		if( targetYawOffset > 52.0f ) targetYawOffset = 52.0f;
-		if( targetYawOffset < -52.0f ) targetYawOffset = -52.0f;
+		if( targetYawOffset > 32.0f ) targetYawOffset = 32.0f;
+		if( targetYawOffset < -32.0f ) targetYawOffset = -32.0f;
 	}
 	float yawLerp = ( dt > 0.0f && dt < 0.25f ) ? ( dt * 10.0f ) : 0.15f;
 	if( yawLerp > 1.0f ) yawLerp = 1.0f;
@@ -341,22 +341,29 @@ static void UpdateFirstPersonBody( void )
 		s_bInAir = ( groundTr.fraction >= 1.0f );
 	}
 
+	float finalLegYaw = vecViewAngles[1] + s_flLegYawOffset;
+	vec3_t vecLegAngles( 0.0f, finalLegYaw, 0.0f );
+	vec3_t vecLegForward;
+	gEngfuncs.pfnAngleVectors( vecLegAngles, vecLegForward, NULL, NULL );
+
 	VectorCopy( vecRawBaseOrigin, vecBaseOrigin );
 
-	float totalForwardOffset = cl_firstperson_body_offset ? cl_firstperson_body_offset->value : -18.0f;
+	// Aplicar el offset a lo largo de la orientacion de las piernas para que al girar a los lados no se vayan adelante
+	float legForwardOffset = cl_firstperson_body_offset ? cl_firstperson_body_offset->value : -18.0f;
 	if( bDucking && cl_firstperson_body_crouch_offset )
-		totalForwardOffset += cl_firstperson_body_crouch_offset->value;
+		legForwardOffset += cl_firstperson_body_crouch_offset->value;
 
-	// Si corre hacia atras, empujar un poco mas atras para compensar inclinacion del modelo hacia la camara
+	if( legForwardOffset != 0.0f )
+		VectorMA( vecBaseOrigin, legForwardOffset, vecLegForward, vecBaseOrigin );
+
+	// Si corre hacia atras, empujar mas atras respecto a la camara para que no se meta delante de la vista
 	if( s_flSmoothFwdVel < -30.0f && cl_firstperson_body_back_offset )
 	{
 		float backRatio = ( -s_flSmoothFwdVel - 30.0f ) / 180.0f;
 		if( backRatio > 1.0f ) backRatio = 1.0f;
-		totalForwardOffset += cl_firstperson_body_back_offset->value * backRatio;
+		float backExtra = cl_firstperson_body_back_offset->value * 2.5f * backRatio;
+		VectorMA( vecBaseOrigin, backExtra, vecFlatForward, vecBaseOrigin );
 	}
-
-	if( totalForwardOffset != 0.0f )
-		VectorMA( vecBaseOrigin, totalForwardOffset, vecFlatForward, vecBaseOrigin );
 
 	if( cl_firstperson_body_z && cl_firstperson_body_z->value != 0.0f )
 		vecBaseOrigin[2] += cl_firstperson_body_z->value;
@@ -375,7 +382,6 @@ static void UpdateFirstPersonBody( void )
 	g_PlayerFP.curstate.framerate = ( s_flSmoothSpeed2D > 330.0f ) ? 1.15f : 1.0f;
 
 	// Posicion y orientacion limpias sincronizadas con la camara y giro de cadera al strafear
-	float finalLegYaw = vecViewAngles[1] + s_flLegYawOffset;
 	VectorCopy( vecBaseOrigin, g_PlayerFP.origin );
 	VectorCopy( vecBaseOrigin, g_PlayerFP.curstate.origin );
 	VectorCopy( vecBaseOrigin, g_PlayerFP.prevstate.origin );
@@ -452,6 +458,11 @@ static void UpdateFirstPersonBody( void )
 	{
 		targetSeq = seqJump;
 		bIsJumpSeq = true;
+	}
+	else if( s_flSmoothFwdVel < -30.0f && seqRun1 >= 0 )
+	{
+		// Al ir hacia atras usa walk (run1) para evitar que el sprint eche el cuerpo hacia adelante
+		targetSeq = seqRun1;
 	}
 	else if( s_flSmoothSpeed2D > 200.0f && seqRun2 >= 0 )
 	{
