@@ -185,8 +185,9 @@ float g_flTPAimDist  = 55.0f;
 static bool g_bTPAimOn = false;
 static char g_szAimModel[128] = "";
 
-// Unico lugar donde cambia el estado de apuntado. Reproduce mira_on/mira_off,
-// oculta/muestra el boton de correr y avisa al cfg mediante alias.
+// Unico lugar donde cambia el estado de apuntado. Avisa al cfg mediante alias
+// (_mira_ui_on/_mira_ui_off para botones y sonidos, _mira_fov_in/_mira_fov_out para el zoom)
+// para que los botones tactiles nunca queden desincronizados.
 static void V_SetAiming( bool on, bool bFov )
 {
 	if ( g_bAiming == on )
@@ -195,17 +196,13 @@ static void V_SetAiming( bool on, bool bFov )
 	g_bAiming = on;
 	if ( on )
 	{
-		gEngfuncs.pfnPlaySoundByName( "touch/mira_on.wav", 1.0f );
 		gEngfuncs.pfnClientCmd( "_mira_ui_on\n" );
-		gEngfuncs.pfnClientCmd( "_sprint_btn_hide\n" );
 		if ( bFov )
 			gEngfuncs.pfnClientCmd( "_mira_fov_in\n" );
 	}
 	else
 	{
-		gEngfuncs.pfnPlaySoundByName( "touch/mira_off.wav", 1.0f );
 		gEngfuncs.pfnClientCmd( "_mira_ui_off\n" );
-		gEngfuncs.pfnClientCmd( "_sprint_btn_show\n" );
 		if ( bFov )
 			gEngfuncs.pfnClientCmd( "_mira_fov_out\n" );
 	}
@@ -246,37 +243,37 @@ bool V_GetWeaponIronSightOffset( cl_entity_t *view, vec3_t &outOffset, vec3_t &o
 	     strstr( name, "rpg" ) )
 		return false;
 
-	if ( strstr( name, "9mmar" ) ) // MP5 (base + x:3.6, y:4, z:0.5)
+	if ( strstr( name, "9mmar" ) ) // MP5
 	{
-		outOffset = vec3_t( 6.0f, 1.05f, 3.35f );
+		outOffset = vec3_t( 2.0f, -2.55f, 2.85f );
 		outAngles = vec3_t( 0.0f, 0.2f, 0.0f );
 		return true;
 	}
-	else if ( strstr( name, "9mmhandgun" ) ) // Pistola Glock (base + x:0.5, y:3, z:3.1)
+	else if ( strstr( name, "9mmhandgun" ) ) // Glock
 	{
-		outOffset = vec3_t( 4.5f, -3.85f, 8.75f );
+		outOffset = vec3_t( 1.5f, -4.35f, 5.65f );
 		outAngles = vec3_t( 0.2f, -0.1f, 0.0f );
 		return true;
 	}
-	else if ( strstr( name, "shotgun" ) ) // Escopeta (base + x:1.2, y:4, z:2)
+	else if ( strstr( name, "shotgun" ) ) // Escopeta
 	{
-		outOffset = vec3_t( 6.0f, -4.0f, 6.85f );
+		outOffset = vec3_t( 2.0f, -5.2f, 4.85f );
 		outAngles = vec3_t( 0.3f, 0.0f, 0.0f );
 		return true;
 	}
-	else if ( strstr( name, "357" ) ) // Revolver (base + x:-1.5, y:4, z:2.5)
+	else if ( strstr( name, "357" ) ) // Revolver
 	{
-		outOffset = vec3_t( 6.5f, -7.65f, 7.15f );
+		outOffset = vec3_t( 2.5f, -6.15f, 4.65f );
 		return true;
 	}
-	else if ( strstr( name, "gauss" ) ) // Gauss (base + x:2, y:2, z:0.5)
+	else if ( strstr( name, "gauss" ) ) // Gauss
 	{
-		outOffset = vec3_t( 2.0f, -1.5f, 3.2f );
+		outOffset = vec3_t( 0.0f, -3.5f, 2.7f );
 		return true;
 	}
-	else if ( strstr( name, "crossbow" ) ) // Ballesta / Sniper (base + x:-2.5, y:3, z:3)
+	else if ( strstr( name, "crossbow" ) ) // Ballesta / Sniper
 	{
-		outOffset = vec3_t( 3.0f, -10.8f, 8.2f );
+		outOffset = vec3_t( 0.0f, -8.3f, 5.2f );
 		return true;
 	}
 
@@ -455,10 +452,11 @@ Retraso suave del arma al girar la camara (estilo HL2) controlado por cl_weapon_
 void V_CalcViewModelLag( struct ref_params_s *pparams, vec3_t &origin, vec3_t &angles, const vec3_t &original_angles )
 {
 	float flLagScale = cl_weapon_lag ? cl_weapon_lag->value : 1.0f;
-	if ( g_flAimBlend > 0.001f )
-		flLagScale = flLagScale * ( 1.0f - g_flAimBlend ) + 0.1f * g_flAimBlend;
 	if ( flLagScale <= 0.0f )
 		return;
+
+	// Al apuntar, el retraso baja suavemente a 0.1 (como lo ajustaste)
+	flLagScale += ( 0.1f - flLagScale ) * g_flAimBlend;
 
 	static vec3_t m_vecLastFacing;
 	vec3_t forward, right, up;
@@ -1366,21 +1364,24 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 			view->curstate.framerate = 1.0f;
 	}
 
-	// === TRANSICION SUAVE DE ZOOM (75 / base / 104) ===
-	static float flBaseFOV = 90.0f;
-	float cvarFov = gEngfuncs.pfnGetCvarFloat( "default_fov" );
-	if ( cvarFov >= 60.0f && cvarFov <= 130.0f )
-		flBaseFOV = cvarFov;
+	// === TRANSICION SUAVE DE ZOOM (85 / 100 / 104) ===
+	static float flBaseFOV = 100.0f;
+	if ( gHUD.m_iFOV == 0 || gHUD.m_iFOV >= 95 )
+	{
+		float cvarFov = gEngfuncs.pfnGetCvarFloat( "default_fov" );
+		if ( cvarFov >= 70.0f )
+			flBaseFOV = cvarFov;
+	}
 
 	float flTargetFOV = flBaseFOV;
 	if ( g_bAiming )
-		flTargetFOV = cl_ironsight_fov ? cl_ironsight_fov->value : 75.0f;
+		flTargetFOV = cl_ironsight_fov ? cl_ironsight_fov->value : 85.0f;
 	else if ( g_bSprinting )
 		flTargetFOV = cl_sprint_fov ? cl_sprint_fov->value : 104.0f;
 
 	g_flCurrentFOV += ( flTargetFOV - g_flCurrentFOV ) * Q_min( pparams->frametime * flZoomSpeed, 1.0f );
 
-	if ( gHUD.m_iFOV == 0 || gHUD.m_iFOV >= 55 )
+	if ( gHUD.m_iFOV == 0 || gHUD.m_iFOV >= 70 )
 	{
 		gHUD.m_iFOV = (int)( g_flCurrentFOV + 0.5f );
 	}
@@ -2088,13 +2089,13 @@ void V_Init( void )
 	cl_cam_tilt       = gEngfuncs.pfnRegisterVariable( "cl_cam_tilt", "1.0", FCVAR_ARCHIVE );
 
 	// Registro de variables y comandos de apuntado (Iron Sight) y sprint
-	cl_ironsight_fov   = gEngfuncs.pfnRegisterVariable( "cl_ironsight_fov", "75", FCVAR_ARCHIVE );
+	cl_ironsight_fov   = gEngfuncs.pfnRegisterVariable( "cl_ironsight_fov", "85", FCVAR_ARCHIVE );
 	cl_sprint_fov      = gEngfuncs.pfnRegisterVariable( "cl_sprint_fov", "104", FCVAR_ARCHIVE );
 	cl_ironsight_speed = gEngfuncs.pfnRegisterVariable( "cl_ironsight_speed", "10.0", FCVAR_ARCHIVE );
 	cl_ironsight_x     = gEngfuncs.pfnRegisterVariable( "cl_ironsight_x", "0.0", 0 );
 	cl_ironsight_y     = gEngfuncs.pfnRegisterVariable( "cl_ironsight_y", "0.0", 0 );
 	cl_ironsight_z     = gEngfuncs.pfnRegisterVariable( "cl_ironsight_z", "0.0", 0 );
-	cl_ironsight_keep  = gEngfuncs.pfnRegisterVariable( "cl_ironsight_keep", "0", FCVAR_ARCHIVE );
+	cl_ironsight_keep  = gEngfuncs.pfnRegisterVariable( "cl_ironsight_keep", "1", FCVAR_ARCHIVE );
 	cl_ironsight_calm  = gEngfuncs.pfnRegisterVariable( "cl_ironsight_calm", "0.2", FCVAR_ARCHIVE );
 	cl_tpaim           = gEngfuncs.pfnRegisterVariable( "cl_tpaim", "1", FCVAR_ARCHIVE );
 	cl_tpaim_dist      = gEngfuncs.pfnRegisterVariable( "cl_tpaim_dist", "55", FCVAR_ARCHIVE );
