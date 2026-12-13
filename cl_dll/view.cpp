@@ -967,6 +967,54 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 		{
 			pparams->vieworg[i] += -ofs[2] * camForward[i] + camRight[i] * flTPSide + camUp[i] * flTPUp;
 		}
+
+		// Convergencia al crosshair en 3ra persona (solo cuando cl_tpaim esta activo con armas)
+		if ( g_flTPAimBlend > 0.001f )
+		{
+			vec3_t vecEye, vecAimForward, vecTraceEnd, vecHitPos, vecCamDir, vecTargetCamAngles;
+			VectorAdd( pparams->simorg, pparams->viewheight, vecEye );
+			AngleVectors( pparams->cl_viewangles, vecAimForward, NULL, NULL );
+			VectorMA( vecEye, 4096.0f, vecAimForward, vecTraceEnd );
+
+			int iLocalIdx = ent ? ent->index : 1;
+			int iIgnoreEnt = -1;
+			pmtrace_t *pTrace = NULL;
+
+			for ( int loop = 0; loop < 4; loop++ )
+			{
+				pTrace = gEngfuncs.PM_TraceLine( vecEye, vecTraceEnd, PM_TRACELINE_PHYSENTSONLY, 2, iIgnoreEnt );
+				if ( !pTrace || pTrace->ent <= 0 )
+					break;
+
+				if ( PM_GetPhysEntInfo( pTrace->ent ) == iLocalIdx )
+				{
+					iIgnoreEnt = pTrace->ent;
+					continue;
+				}
+				break;
+			}
+
+			if ( pTrace )
+				VectorCopy( pTrace->endpos, vecHitPos );
+			else
+				VectorCopy( vecTraceEnd, vecHitPos );
+
+			VectorSubtract( vecHitPos, pparams->vieworg, vecCamDir );
+			if ( Length( vecCamDir ) > 4.0f && DotProduct( vecCamDir, camForward ) > 0.0f )
+			{
+				VectorAngles( vecCamDir, vecTargetCamAngles );
+				vecTargetCamAngles[PITCH] = -vecTargetCamAngles[PITCH];
+				vecTargetCamAngles[ROLL]  = 0.0f;
+
+				for ( int a = 0; a < 2; a++ )
+				{
+					float d = vecTargetCamAngles[a] - camAngles[a];
+					while ( d > 180.0f ) d -= 360.0f;
+					while ( d < -180.0f ) d += 360.0f;
+					camAngles[a] += d * g_flTPAimBlend;
+				}
+			}
+		}
 	}
 	else
 	{
