@@ -183,6 +183,8 @@ static float g_flAimBlend = 0.0f;
 float g_flTPAimBlend = 0.0f;
 float g_flTPAimDist  = 55.0f;
 static bool g_bTPAimOn = false;
+static float g_flTPShoulderSignTarget = 1.0f; // 1 = hombro derecho, -1 = hombro izquierdo
+static float g_flTPShoulderSign       = 1.0f;
 static char g_szAimModel[128] = "";
 
 // Unico lugar donde cambia el estado de apuntado. Avisa al cfg mediante alias
@@ -339,6 +341,14 @@ void Cmd_ContraCancelAim( void )
 {
 	if ( g_bAiming )
 		V_SetAiming( false, true );
+}
+
+void Cmd_TPShoulderSwap( void )
+{
+	if ( !CL_IsThirdPerson() || !g_bTPAimOn )
+		return;
+
+	g_flTPShoulderSignTarget = ( g_flTPShoulderSignTarget > 0.0f ) ? -1.0f : 1.0f;
 }
 
 extern "C" int CL_IsSuperSprinting( void )
@@ -960,7 +970,11 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 
 		AngleVectors( camAngles, camForward, camRight, camUp );
 
-		float flTPSide = ( cl_tpaim_x ? cl_tpaim_x->value : 18.0f ) * g_flTPAimBlend;
+		g_flTPShoulderSign += ( g_flTPShoulderSignTarget - g_flTPShoulderSign ) * Q_min( pparams->frametime * 9.0f, 1.0f );
+		if ( fabs( g_flTPShoulderSign - g_flTPShoulderSignTarget ) < 0.002f )
+			g_flTPShoulderSign = g_flTPShoulderSignTarget;
+
+		float flTPSide = ( cl_tpaim_x ? cl_tpaim_x->value : 18.0f ) * g_flTPAimBlend * g_flTPShoulderSign;
 		float flTPUp   = ( cl_tpaim_z ? cl_tpaim_z->value : 4.0f ) * g_flTPAimBlend;
 
 		for( i = 0; i < 3; i++ )
@@ -2166,4 +2180,5 @@ void V_Init( void )
 	gEngfuncs.pfnAddCommand( "_sprint_off", Cmd_SprintStop );
 	gEngfuncs.pfnAddCommand( "_respawncam", Cmd_RespawnCam );
 	gEngfuncs.pfnAddCommand( "_contra_cancel_aim", Cmd_ContraCancelAim );
+	gEngfuncs.pfnAddCommand( "_tp_shoulder_swap", Cmd_TPShoulderSwap );
 }
