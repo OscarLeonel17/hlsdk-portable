@@ -995,9 +995,13 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 			}
 
 			if ( pTrace )
+			{
 				VectorCopy( pTrace->endpos, vecHitPos );
+			}
 			else
+			{
 				VectorCopy( vecTraceEnd, vecHitPos );
+			}
 
 			VectorSubtract( vecHitPos, pparams->vieworg, vecCamDir );
 			if ( Length( vecCamDir ) > 4.0f && DotProduct( vecCamDir, camForward ) > 0.0f )
