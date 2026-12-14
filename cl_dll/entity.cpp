@@ -203,6 +203,20 @@ static void UpdateClearFlashlight( struct cl_entity_s *ent )
 	}
 }
 
+// Normaliza un angulo a -180..180
+static float AngDiff180( float a )
+{
+	while( a > 180.0f ) a -= 360.0f;
+	while( a < -180.0f ) a += 360.0f;
+	return a;
+}
+
+// Contenidos de agua (agua, slime, lava y corrientes)
+static bool IsWaterContents( int c )
+{
+	return ( c == CONTENTS_WATER || c == CONTENTS_SLIME || c == CONTENTS_LAVA || ( c <= -9 && c >= -14 ) );
+}
+
 static void UpdateFirstPersonBody( void )
 {
 	if( !cl_firstperson_body )
@@ -231,7 +245,7 @@ static void UpdateFirstPersonBody( void )
 		cl_firstperson_body_z = gEngfuncs.pfnRegisterVariable( "cl_firstperson_body_z", "0", FCVAR_ARCHIVE );
 
 	if( !cl_firstperson_body_turn )
-		cl_firstperson_body_turn = gEngfuncs.pfnRegisterVariable( "cl_firstperson_body_turn", "0", FCVAR_ARCHIVE );
+		cl_firstperson_body_turn = gEngfuncs.pfnRegisterVariable( "cl_firstperson_body_turn", "1", FCVAR_ARCHIVE );
 
 	int modelindex = 0;
 	struct model_s *mod = gEngfuncs.CL_LoadModel( "models/player_legs.mdl", &modelindex );
@@ -326,6 +340,27 @@ static void UpdateFirstPersonBody( void )
 		s_bInAir = ( groundTr.fraction >= 1.0f );
 	}
 
+	// Nivel de agua: 0 fuera, 1 pies, 2 cintura, 3 ojos
+	int iWaterLevel = 0;
+	{
+		float flHalf = bDucking ? 18.0f : 36.0f;
+		float feetZ = vecRawBaseOrigin[2] - flHalf;
+		vec3_t pFeet( vecRawBaseOrigin[0], vecRawBaseOrigin[1], feetZ + 1.0f );
+		vec3_t pWaist( vecRawBaseOrigin[0], vecRawBaseOrigin[1], feetZ + flHalf );
+		vec3_t pEyes( vecRawBaseOrigin[0], vecRawBaseOrigin[1], vecRawBaseOrigin[2] + vecViewOfs[2] );
+
+		if( IsWaterContents( gEngfuncs.PM_PointContents( pFeet, NULL ) ) )
+		{
+			iWaterLevel = 1;
+			if( IsWaterContents( gEngfuncs.PM_PointContents( pWaist, NULL ) ) )
+			{
+				iWaterLevel = 2;
+				if( IsWaterContents( gEngfuncs.PM_PointContents( pEyes, NULL ) ) )
+					iWaterLevel = 3;
+			}
+		}
+	}
+
 	VectorCopy( vecRawBaseOrigin, vecBaseOrigin );
 
 	float totalForwardOffset = cl_firstperson_body_offset ? cl_firstperson_body_offset->value : -18.0f;
@@ -345,6 +380,36 @@ static void UpdateFirstPersonBody( void )
 
 	if( cl_firstperson_body_z && cl_firstperson_body_z->value != 0.0f )
 		vecBaseOrigin[2] += cl_firstperson_body_z->value;
+
+	// Giro de las piernas hacia la direccion de movimiento (como el jugador en tercera persona).
+	// cl_firstperson_body_turn: 0 = siempre de frente, 1 = giran hacia donde caminas.
+	static float s_flGaitYawOff = 0.0f;
+	static float s_flGaitYawTime = 0.0f;
+	{
+		float yawDt = flNow - s_flGaitYawTime;
+		s_flGaitYawTime = flNow;
+		if( yawDt < 0.0f || yawDt > 0.25f )
+			yawDt = 0.0f;
+
+		float flTurnAmt = cl_firstperson_body_turn ? cl_firstperson_body_turn->value : 0.0f;
+		float flTarget = 0.0f;
+		if( flTurnAmt > 0.0f && s_flSmoothSpeed2D > 40.0f && !s_bInAir )
+		{
+			float moveYaw = atan2f( useVelY, useVelX ) * 57.29578f;
+			float rel = AngDiff180( moveYaw - vecViewAngles[1] );
+			if( rel > 90.0f ) rel -= 180.0f;        // hacia atras: las piernas siguen mirando al frente
+			else if( rel < -90.0f ) rel += 180.0f;
+			if( rel > 60.0f ) rel = 60.0f;
+			if( rel < -60.0f ) rel = -60.0f;
+			flTarget = rel * flTurnAmt;
+		}
+
+		float diff = AngDiff180( flTarget - s_flGaitYawOff );
+		float maxStep = 540.0f * yawDt;
+		if( diff > maxStep ) diff = maxStep;
+		if( diff < -maxStep ) diff = -maxStep;
+		s_flGaitYawOff += diff;
+	}
 
 	// Inicializar la entidad limpia para no heredar interpolacion, blending ni controladores del player real
 	memset( &g_PlayerFP, 0, sizeof( g_PlayerFP ) );
@@ -377,7 +442,7 @@ static void UpdateFirstPersonBody( void )
 	g_PlayerFP.latched.prevcontroller[3] = 127;
 
 	// Posicion y orientacion siempre fijas al centro/adelante mirando con la camara
-	float finalLegYaw = vecViewAngles[1];
+	float finalLegYaw = vecViewAngles[1] + s_flGaitYawOff;
 	VectorCopy( vecBaseOrigin, g_PlayerFP.origin );
 	VectorCopy( vecBaseOrigin, g_PlayerFP.curstate.origin );
 	VectorCopy( vecBaseOrigin, g_PlayerFP.prevstate.origin );
@@ -416,6 +481,11 @@ static void UpdateFirstPersonBody( void )
 	if( seqJump < 0 ) seqJump = FindSequenceByName( mod, "hop" );
 	if( seqJump < 0 ) seqJump = FindSequenceBySub( mod, "jump" );
 
+	int seqSwim = FindSequenceByName( mod, "swim" );
+	if( seqSwim < 0 ) seqSwim = FindSequenceBySub( mod, "swim" );
+	int seqTread = FindSequenceByName( mod, "treadwater" );
+	if( seqTread < 0 ) seqTread = FindSequenceBySub( mod, "tread" );
+
 	int seqCrouchIdle = FindSequenceByName( mod, "crouch_idle" );
 	if( seqCrouchIdle < 0 ) seqCrouchIdle = FindSequenceByName( mod, "duck_idle" );
 	if( seqCrouchIdle < 0 ) seqCrouchIdle = FindSequenceByName( mod, "crouch" );
@@ -441,7 +511,17 @@ static void UpdateFirstPersonBody( void )
 
 	int targetSeq = seqIdle;
 	bool bIsJumpSeq = false;
-	if( bDucking )
+	if( iWaterLevel >= 2 && s_bInAir && ( seqSwim >= 0 || seqTread >= 0 ) )
+	{
+		// nadando / flotando
+		if( s_flSmoothSpeed2D > 20.0f && seqSwim >= 0 )
+			targetSeq = seqSwim;
+		else if( seqTread >= 0 )
+			targetSeq = seqTread;
+		else
+			targetSeq = seqSwim;
+	}
+	else if( bDucking )
 	{
 		if( s_flSmoothSpeed2D > 18.0f && seqCrouchWalk >= 0 )
 			targetSeq = seqCrouchWalk;
@@ -466,34 +546,92 @@ static void UpdateFirstPersonBody( void )
 		targetSeq = seqRun1;
 	}
 
-	static int s_iLastSeq = -1;
-	static float s_flAnimTime = 0.0f;
-	if( s_iLastSeq != targetSeq || flNow < s_flAnimTime )
+	// ---------- Animacion ----------
+	// El paso avanza segun la DISTANCIA recorrida (pies pegados al suelo, como el gaitframe del jugador)
+	// y al cambiar de secuencia se mezcla durante 0.2s (antes cambiaba de golpe).
+	static int   s_iCurSeq = -1;
+	static int   s_iPrevSeq = -1;
+	static float s_flPrevFrame = 0.0f;
+	static float s_flSeqChangeTime = -10.0f;
+	static float s_flPhase = 0.0f;
+	static float s_flLastAnimNow = 0.0f;
+
+	studiohdr_t *phdr = (studiohdr_t *)IEngineStudio.Mod_Extradata( mod );
+
+	float animDt = flNow - s_flLastAnimNow;
+	s_flLastAnimNow = flNow;
+	if( animDt < 0.0f || animDt > 0.25f )
+		animDt = 0.0f;
+
+	mstudioseqdesc_t *pCurDesc = NULL;
+	if( phdr && targetSeq >= 0 && targetSeq < phdr->numseq )
+		pCurDesc = (mstudioseqdesc_t *)( (byte *)phdr + phdr->seqindex ) + targetSeq;
+
+	const bool bLocomotion = ( targetSeq >= 0 && ( targetSeq == seqRun1 || targetSeq == seqRun2 || targetSeq == seqCrouchWalk ) );
+
+	if( targetSeq != s_iCurSeq )
 	{
-		s_iLastSeq = targetSeq;
-		s_flAnimTime = flNow;
+		bool bPrevLoco = ( s_iCurSeq >= 0 && ( s_iCurSeq == seqRun1 || s_iCurSeq == seqRun2 || s_iCurSeq == seqCrouchWalk ) );
+
+		// guardar la pose de la secuencia anterior para mezclar
+		if( s_iCurSeq >= 0 && phdr && s_iCurSeq < phdr->numseq )
+		{
+			mstudioseqdesc_t *pOld = (mstudioseqdesc_t *)( (byte *)phdr + phdr->seqindex ) + s_iCurSeq;
+			s_iPrevSeq = s_iCurSeq;
+			s_flPrevFrame = s_flPhase * ( pOld->numframes > 1 ? (float)( pOld->numframes - 1 ) : 0.0f );
+			s_flSeqChangeTime = flNow;
+		}
+
+		// entre secuencias de locomocion se conserva la fase del paso; el resto empieza de cero
+		if( !( bLocomotion && bPrevLoco ) )
+			s_flPhase = 0.0f;
+
+		s_iCurSeq = targetSeq;
 	}
 
-	// Solo hacer loop manual en secuencias de movimiento (NO en salto) si el modelo no trae STUDIO_LOOPING
-	studiohdr_t *phdr = (studiohdr_t *)IEngineStudio.Mod_Extradata( mod );
-	if( !bIsJumpSeq && phdr && targetSeq >= 0 && targetSeq < phdr->numseq )
+	if( pCurDesc && pCurDesc->numframes > 1 )
 	{
-		mstudioseqdesc_t *pseqdesc = (mstudioseqdesc_t *)( (byte *)phdr + phdr->seqindex ) + targetSeq;
-		if( !( pseqdesc->flags & 1 ) && pseqdesc->numframes > 1 && pseqdesc->fps > 0.0f )
+		float flFrames = (float)( pCurDesc->numframes - 1 );
+
+		if( bLocomotion && pCurDesc->linearmovement[0] > 1.0f )
+			s_flPhase += ( s_flSmoothSpeed2D * animDt ) / pCurDesc->linearmovement[0];   // por distancia
+		else if( pCurDesc->fps > 0.0f )
+			s_flPhase += ( animDt * pCurDesc->fps ) / flFrames;                           // por tiempo
+
+		if( bIsJumpSeq )
 		{
-			float seqDur = (float)( pseqdesc->numframes - 1 ) / pseqdesc->fps;
-			if( seqDur > 0.01f && ( flNow - s_flAnimTime ) >= seqDur )
-				s_flAnimTime = flNow;
+			if( s_flPhase > 0.999f ) s_flPhase = 0.999f;          // el salto se queda en el ultimo frame
 		}
+		else
+		{
+			s_flPhase -= floorf( s_flPhase );                      // bucle
+		}
+	}
+	else
+	{
+		s_flPhase = 0.0f;
 	}
 
 	g_PlayerFP.curstate.sequence = targetSeq;
 	g_PlayerFP.curstate.gaitsequence = targetSeq;
-	g_PlayerFP.curstate.animtime = s_flAnimTime;
-	g_PlayerFP.curstate.frame = 0.0f;
-	g_PlayerFP.latched.prevsequence = targetSeq;
-	g_PlayerFP.latched.prevanimtime = s_flAnimTime;
-	g_PlayerFP.latched.prevframe = 0.0f;
+	g_PlayerFP.curstate.framerate = 0.0f;                          // el avance lo controlamos nosotros
+	g_PlayerFP.curstate.frame = s_flPhase * 256.0f;                // frame va de 0 a 255
+	g_PlayerFP.curstate.animtime = flNow;
+	g_PlayerFP.latched.prevanimtime = flNow;
+
+	if( s_iPrevSeq >= 0 && ( flNow - s_flSeqChangeTime ) < 0.2f )
+	{
+		// mezcla desde la secuencia anterior
+		g_PlayerFP.latched.prevsequence = s_iPrevSeq;
+		g_PlayerFP.latched.prevframe = s_flPrevFrame;
+		g_PlayerFP.latched.sequencetime = s_flSeqChangeTime;
+	}
+	else
+	{
+		g_PlayerFP.latched.prevsequence = targetSeq;
+		g_PlayerFP.latched.prevframe = ( pCurDesc && pCurDesc->numframes > 1 ) ? s_flPhase * (float)( pCurDesc->numframes - 1 ) : 0.0f;
+		g_PlayerFP.latched.sequencetime = 0.0f;
+	}
 
 	static bool s_bInfoReported = false;
 	if( !s_bInfoReported )
