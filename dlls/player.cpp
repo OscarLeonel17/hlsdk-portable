@@ -65,8 +65,8 @@ extern CGraph WorldGraph;
 #define TRAIN_FAST		0x04
 #define TRAIN_BACK		0x05
 
-#define	FLASH_DRAIN_TIME	 1.0f //100 units/3 minutes
-#define	FLASH_CHARGE_TIME	 0.4f // 100 units/20 seconds  (seconds per unit)
+#define	FLASH_DRAIN_TIME	 3.0f // 100 units * 3.0s = 300s (5 minutos)
+#define	FLASH_CHARGE_TIME	 0.4f // 100 units * 0.4s = 40s de recarga (0.2f = 20s)
 
 // ---------------------------------------------------------------------------
 // Cambio de arma con animacion de guardado. El estado es POR JUGADOR (antes era
