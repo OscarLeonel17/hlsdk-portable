@@ -531,7 +531,7 @@ void CWorld::Precache( void )
 	//
 
 	// 0 normal (bajado de "m" a "k" para oscurecer pasillos y mejorar contraste)
-	LIGHT_STYLE( 0, "k" );
+	LIGHT_STYLE( 0, "m" );
 
 	// 1 FLICKER (first variety)
 	LIGHT_STYLE( 1, "mmnmmommommnonmmonqnmmo" );
