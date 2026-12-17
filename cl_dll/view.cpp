@@ -155,6 +155,7 @@ cvar_t *cl_jumpweight;
 
 // === NUEVOS COMANDOS (CVARS) PARA AJUSTAR EN CONSOLA ===
 cvar_t *cl_weapon_lag;      // Retraso del arma al girar camara (def: 1.0)
+cvar_t *cl_weapon_lag_pitch; // Cuanto se desplaza el arma segun mires arriba/abajo (def: 0.5, HL2 original = 1.0)
 cvar_t *cl_weapon_strafe;   // Inclinacion del arma al moverse de lado (def: 1.0)
 cvar_t *cl_weapon_jump;     // Peso del arma y camara al saltar/caer (def: 1.0)
 cvar_t *cl_weapon_walkbob;  // Vaiven en arco al caminar/correr estilo BF3/GMod (def: 1.0)
@@ -468,9 +469,21 @@ void V_CalcViewModelLag( struct ref_params_s *pparams, vec3_t &origin, vec3_t &a
 	// Al apuntar, el retraso baja suavemente a 0.1 (como lo ajustaste)
 	flLagScale += ( 0.1f - flLagScale ) * g_flAimBlend;
 
+	// HL2 usa un FOV de arma de 54; aqui el FOV es ~100, asi que el mismo desplazamiento se ve mas pequeno.
+	// Este factor lo compensa un poco (sube o baja el efecto con cl_weapon_lag).
+	const float flFovComp = 1.5f;
+
 	static vec3_t m_vecLastFacing;
+	static bool s_bLagInit = false;
 	vec3_t forward, right, up;
 	AngleVectors( original_angles, forward, right, up ); 
+
+	// Primer frame, carga de mapa o pausa larga: sin tiron
+	if ( !s_bLagInit || pparams->frametime > 0.25f )
+	{
+		VectorCopy( forward, m_vecLastFacing );
+		s_bLagInit = true;
+	}
 
 	if ( pparams->frametime != 0.0f )
 	{
@@ -485,9 +498,13 @@ void V_CalcViewModelLag( struct ref_params_s *pparams, vec3_t &origin, vec3_t &a
 			flSpeed *= flScale;
 		} 
 
-		VectorMA( m_vecLastFacing, flSpeed * pparams->frametime, vDifference, m_vecLastFacing );
+		// Con pocos FPS el paso no puede pasarse de 1 (evita que el arma oscile)
+		float flStep = Q_min( flSpeed * pparams->frametime, 1.0f );
+		VectorMA( m_vecLastFacing, flStep, vDifference, m_vecLastFacing );
 		VectorNormalize( m_vecLastFacing );
-		VectorMA( origin, -2.5f * flLagScale, vDifference, origin );
+
+		// Half-Life 2 usa 5.0 (antes estaba en 2.5, la mitad)
+		VectorMA( origin, -5.0f * flFovComp * flLagScale, vDifference, origin );
 	} 
 
 	float pitch = original_angles[PITCH];
@@ -496,9 +513,14 @@ void V_CalcViewModelLag( struct ref_params_s *pparams, vec3_t &origin, vec3_t &a
 	else if ( pitch < -180.0f )
 		pitch += 360.0f; 
 
-	VectorMA( origin, -pitch * 0.035f * flLagScale, forward, origin );
-	VectorMA( origin, -pitch * 0.03f * flLagScale, right, origin );
-	VectorMA( origin, -pitch * 0.02f * flLagScale, up, origin );
+	// Desplazamiento por mirar arriba/abajo (en HL2 original vale 1.0; aqui 0.5 para que el arma
+	// no se vaya hacia el centro al mirar abajo). Ajustable con cl_weapon_lag_pitch.
+	float flPitchScale = cl_weapon_lag_pitch ? cl_weapon_lag_pitch->value : 0.5f;
+	flPitchScale *= flLagScale;
+
+	VectorMA( origin, -pitch * 0.035f * flPitchScale, forward, origin );
+	VectorMA( origin, -pitch * 0.03f * flPitchScale, right, origin );
+	VectorMA( origin, -pitch * 0.02f * flPitchScale, up, origin );
 }
 
 /*
@@ -1250,16 +1272,55 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 
 	if ( flBobBlend > 0.001f && flWalkBobScale > 0.0f )
 	{
-		float flPhase = pparams->time * 8.5f;
-		float flSwingX = sin( flPhase );              // Izquierda <-> Derecha
-		float flSwingY = -fabs( cos( flPhase ) );      // Sube y baja en cada pisada (doble frecuencia)
+		// Vaiven de Half-Life 2 (CalcViewmodelBob / AddViewmodelBob de Source).
+		// El ciclo avanza segun la velocidad (despacio = balanceo lento, rapido = balanceo rapido)
+		// y el movimiento es un "8": el lateral tarda el doble que el vertical.
+		static float flHL2BobTime = 0.0f;
+		flHL2BobTime += pparams->frametime * flBobBlend;
+		flHL2BobTime = fmodf( flHL2BobTime, 0.9f );
 
-		VectorMA( view->origin, flSwingX * 0.85f * flBobBlend * flWalkBobScale, pparams->right, view->origin );
-		view->origin[2] += flSwingY * 0.55f * flBobBlend * flWalkBobScale;
+		const float flCycleMax = 0.45f;   // HL2_BOB_CYCLE_MAX
+		const float flBobUp    = 0.5f;    // HL2_BOB_UP
+		const float flBobFovComp = 1.5f;  // compensa el FOV ancho (HL2 usa 54 en el arma)
 
-		view->angles[ROLL]  += flSwingX * 1.4f * flBobBlend * flWalkBobScale;
-		view->angles[YAW]   -= flSwingX * 0.8f * flBobBlend * flWalkBobScale;
-		view->angles[PITCH] += flSwingY * 0.9f * flBobBlend * flWalkBobScale;
+		// amplitud base de HL2: velocidad * 0.005 (a 320 u/s = 1.6); flBobBlend ya es velocidad / 320
+		float flBobAmp = 1.6f * flBobBlend;
+
+		// --- balanceo vertical (ciclo de 0.45 s) ---
+		float flCycle = flHL2BobTime - (int)( flHL2BobTime / flCycleMax ) * flCycleMax;
+		flCycle /= flCycleMax;
+		if ( flCycle < flBobUp )
+			flCycle = M_PI_F * flCycle / flBobUp;
+		else
+			flCycle = M_PI_F + M_PI_F * ( flCycle - flBobUp ) / ( 1.0f - flBobUp );
+
+		float flVertBob = flBobAmp * 0.3f + flBobAmp * 0.7f * sin( flCycle );
+		flVertBob = Q_min( Q_max( flVertBob, -7.0f ), 4.0f );
+
+		// --- balanceo lateral (ciclo doble: 0.9 s) ---
+		flCycle = flHL2BobTime - (int)( flHL2BobTime / ( flCycleMax * 2.0f ) ) * flCycleMax * 2.0f;
+		flCycle /= flCycleMax * 2.0f;
+		if ( flCycle < flBobUp )
+			flCycle = M_PI_F * flCycle / flBobUp;
+		else
+			flCycle = M_PI_F + M_PI_F * ( flCycle - flBobUp ) / ( 1.0f - flBobUp );
+
+		float flLatBob = flBobAmp * 0.3f + flBobAmp * 0.7f * sin( flCycle );
+		flLatBob = Q_min( Q_max( flLatBob, -7.0f ), 4.0f );
+
+		// cl_weapon_walkbob (y los ajustes de apuntar / correr de arriba) escalan todo
+		flVertBob *= flWalkBobScale * flBobFovComp;
+		flLatBob  *= flWalkBobScale * flBobFovComp;
+
+		// AddViewmodelBob de HL2
+		VectorMA( view->origin, flVertBob * 0.1f, pparams->forward, view->origin );
+		view->origin[2] += flVertBob * 0.1f;
+
+		view->angles[ROLL]  += flVertBob * 0.5f;
+		view->angles[PITCH] += flVertBob * 0.4f;   // (el pitch del arma va invertido en GoldSrc)
+		view->angles[YAW]   -= flLatBob * 0.3f;
+
+		VectorMA( view->origin, flLatBob * 0.8f, pparams->right, view->origin );
 	}
 	// === DESPLAZAMIENTO VISUAL DE IRON SIGHT AL CENTRO ===
 	if ( g_flAimBlend > 0.001f )
@@ -2149,6 +2210,7 @@ void V_Init( void )
 
 	// Registro de comandos personalizados con FCVAR_ARCHIVE (se guardan solos en config.cfg)
 	cl_weapon_lag     = gEngfuncs.pfnRegisterVariable( "cl_weapon_lag", "1.0", FCVAR_ARCHIVE );
+	cl_weapon_lag_pitch = gEngfuncs.pfnRegisterVariable( "cl_weapon_lag_pitch", "0.5", FCVAR_ARCHIVE );
 	cl_weapon_strafe  = gEngfuncs.pfnRegisterVariable( "cl_weapon_strafe", "1.0", FCVAR_ARCHIVE );
 	cl_weapon_jump    = gEngfuncs.pfnRegisterVariable( "cl_weapon_jump", "1.0", FCVAR_ARCHIVE );
 	cl_weapon_walkbob = gEngfuncs.pfnRegisterVariable( "cl_weapon_walkbob", "1.0", FCVAR_ARCHIVE );
