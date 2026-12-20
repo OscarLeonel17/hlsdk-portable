@@ -1,5 +1,4 @@
-/***
-*
+/*****
 *	Copyright (c) 1996-2002, Valve LLC. All rights reserved.
 *	
 *	This product contains software technology licensed from Id 
@@ -10,8 +9,7 @@
 *   object code is restricted to non-commercial enhancements to products from
 *   Valve LLC.  All other use, distribution, or modification is prohibited
 *   without written permission from Valve LLC.
-*
-****/
+*****/
 // Robin, 4-22-98: Moved set_suicide_frame() here from player.cpp to allow us to 
 //				   have one without a hardcoded player.mdl in tf_client.cpp
 
@@ -48,16 +46,17 @@ extern DLL_GLOBAL ULONG		g_ulFrameCount;
 extern void CopyToBodyQue( entvars_t* pev );
 extern int giPrecacheGrunt;
 extern int gmsgSayText;
-
 extern cvar_t allow_spectators;
 extern cvar_t multibyte_only;
-
 extern int g_teamplay;
 
 void LinkUserMessages( void );
+
 extern void Player_SetSprinting( CBasePlayer *pPlayer, BOOL bSprinting );
 extern void Player_OnCheckpointRespawn( CBasePlayer *pPlayer );
 extern void Player_DoCounterAttack( CBasePlayer *pPlayer );
+extern void Player_ActivateShield( CBasePlayer *pPlayer );
+extern void Player_OnRespawnCamDone( CBasePlayer *pPlayer );
 
 /*
  * used by kill command and disconnect command
@@ -71,10 +70,10 @@ void set_suicide_frame( entvars_t *pev )
 	//pev->frame = $deatha11;
 	pev->solid = SOLID_NOT;
 	pev->movetype = MOVETYPE_TOSS;
+
 	pev->deadflag = DEAD_DEAD;
 	pev->nextthink = -1.0f;
 }
-
 
 /*
 ===========
@@ -170,7 +169,6 @@ void ClientKill( edict_t *pEntity )
 
 	if( pl->m_fNextSuicideTime > gpGlobals->time )
 		return;  // prevent suiciding too ofter
-
 	pl->m_fNextSuicideTime = gpGlobals->time + 1.0f;  // don't let them suicide for 5 seconds after suiciding
 
 	// have the player kill themself
@@ -197,6 +195,7 @@ void ClientPutInServer( edict_t *pEntity )
 
 	pPlayer = GetClassPtr( (CBasePlayer *)pev );
 	pPlayer->SetCustomDecalFrames( -1 ); // Assume none;
+
 	pPlayer->SetPrefsFromUserinfo( g_engfuncs.pfnGetInfoKeyBuffer( pEntity ) );
 
 	// Allocate a CBasePlayer for pev, and call spawn
@@ -227,7 +226,6 @@ bool Q_IsValidUChar32( unsigned int uVal )
 int Q_UTF8ToUChar32( const char *pUTF8_, unsigned int &uValueOut, bool &bErrorOut )
 {
 	const unsigned char *pUTF8 = (const unsigned char*)pUTF8_;
-
 	int nBytes = 1;
 	unsigned int uValue = pUTF8[0];
 	unsigned int uMinValue = 0;
@@ -303,9 +301,9 @@ bool Q_UnicodeValidate( const char *pUTF8 )
 			return false;
 		pUTF8 += nCharSize;
 	}
+
 	return true;
 }
-
 
 //// HOST_SAY
 // String comes in as
@@ -358,7 +356,6 @@ void Host_Say( edict_t *pEntity, int teamonly )
 			// Just a one word command, use the first word...sigh
 			strlcpy( szTemp, (char *)pcmd, sizeof( szTemp ));
 		}
-
 		p = szTemp;
 	}
 
@@ -393,21 +390,22 @@ void Host_Say( edict_t *pEntity, int teamonly )
 	// Start with the first player.
 	// This may return the world in single player if the client types something between levels or during spawn
 	// so check it, or it will infinite loop
-
 	client = NULL;
 	while( ( ( client = (CBasePlayer*)UTIL_FindEntityByClassname( client, "player" ) ) != NULL ) && ( !FNullEnt( client->edict() ) ) ) 
 	{
 		if( !client->pev )
 			continue;
-
+		
 		if( client->edict() == pEntity )
 			continue;
 
 		if( !( client->IsNetClient() ) )	// Not a client ? (should never be true)
 			continue;
+
 		// can the receiver hear the sender? or has he muted him?
 		if( g_VoiceGameMgr.PlayerHasBlockedPlayer( client, player ) )
 			continue;
+
 		if( !player->IsObserver() && teamonly && g_pGameRules->PlayerRelationship( client, CBaseEntity::Instance( pEntity ) ) != GR_TEAMMATE )
 			continue;
 
@@ -463,6 +461,7 @@ void Host_Say( edict_t *pEntity, int teamonly )
 /*
 ===========
 ClientCommand
+
 called each time a player uses a "cmd" command
 ============
 */
@@ -518,7 +517,6 @@ void ClientCommand( edict_t *pEntity )
 					pev->origin + pev->view_ofs + gpGlobals->v_forward * 1000,
 					dont_ignore_monsters, pEntity, &tr
 				);
-
 				if( tr.pHit )
 				{
 					CBaseEntity *pHitEnt = CBaseEntity::Instance( tr.pHit );
@@ -589,7 +587,6 @@ void ClientCommand( edict_t *pEntity )
 	else if( FStrEq( pcmd, "specmode" ) ) // new spectator mode
 	{
 		CBasePlayer *pPlayer = GetClassPtr( (CBasePlayer *)pev );
-
 		if( pPlayer->IsObserver() )
 			pPlayer->Observer_SetMode( atoi( CMD_ARGV( 1 ) ) );
 	}
@@ -600,7 +597,6 @@ void ClientCommand( edict_t *pEntity )
 	else if( FStrEq( pcmd, "follownext" ) )	// follow next player
 	{
 		CBasePlayer *pPlayer = GetClassPtr( (CBasePlayer *)pev );
-
 		if( pPlayer->IsObserver() )
 			pPlayer->Observer_FindNextPlayer( atoi( CMD_ARGV( 1 ) ) ? true : false );
 	}
@@ -618,6 +614,22 @@ void ClientCommand( edict_t *pEntity )
 		CBasePlayer *pPlayer = GetClassPtr( (CBasePlayer *)pev );
 		if( pPlayer )
 			Player_OnCheckpointRespawn( pPlayer );
+	}
+	else if( FStrEq( pcmd, "_respawn_unfreeze" ) )
+	{
+		CBasePlayer *pPlayer = GetClassPtr( (CBasePlayer *)pev );
+		if( pPlayer )
+			Player_OnRespawnCamDone( pPlayer );
+	}
+	else if( FStrEq( pcmd, "+escudo" ) || FStrEq( pcmd, "escudo" ) )
+	{
+		CBasePlayer *pPlayer = GetClassPtr( (CBasePlayer *)pev );
+		if( pPlayer )
+			Player_ActivateShield( pPlayer );
+	}
+	else if( FStrEq( pcmd, "-escudo" ) )
+	{
+		return;
 	}
 	else if( FStrEq( pcmd, "+contrattack" ) || FStrEq( pcmd, "contrattack" ) )
 	{
@@ -761,12 +773,13 @@ void ServerActivate( edict_t *pEdictList, int edictCount, int clientMax )
 	{
 		if( pEdictList[i].free )
 			continue;
-
+		
 		// Clients aren't necessarily initialized until ClientPutInServer()
 		if( (i > 0 && i <= clientMax) || !pEdictList[i].pvPrivateData )
 			continue;
 
 		pClass = CBaseEntity::Instance( &pEdictList[i] );
+
 		// Activate this entity if it's got a class & isn't dormant
 		if( pClass && !( pClass->pev->flags & FL_DORMANT ) )
 		{
@@ -852,7 +865,6 @@ void ClientPrecache( void )
 	PRECACHE_SOUND( "player/sprayer.wav" );			// spray paint sound for PreAlpha
 
 	// PRECACHE_SOUND( "player/pl_jumpland2.wav" );		// UNDONE: play 2x step sound
-
 	PRECACHE_SOUND( "player/pl_fallpain2.wav" );
 	PRECACHE_SOUND( "player/pl_fallpain3.wav" );
 
@@ -917,7 +929,6 @@ void ClientPrecache( void )
 	PRECACHE_SOUND( "debris/wood3.wav" );
 
 	PRECACHE_SOUND( "plats/train_use1.wav" );		// use a train
-
 	PRECACHE_SOUND( "plats/vehicle_ignition.wav" );
 
 	PRECACHE_SOUND( "buttons/spark5.wav" );		// hit computer texture
@@ -1086,7 +1097,7 @@ view entity.  If that's the case, then pViewEntity will be non-NULL and will be 
 entity's origin is used.  Either is offset by the view_ofs to get the eye position.
 
 From the eye position, we set up the PAS and PVS to use for filtering network messages to the client.  At this point, we could
- override the actual PAS or PVS values, or use a different origin.
+override the actual PAS or PVS values, or use a different origin.
 
 NOTE:  Do not cache the values of pas and pvs, as they depend on reusable memory in the engine, they are only good for this one frame
 ================
@@ -1263,7 +1274,6 @@ int AddToFullPack( struct entity_state_s *state, int e, edict_t *ent, edict_t *h
 	state->scale		= ent->v.scale;
 	state->solid		= ent->v.solid;
 	state->colormap		= ent->v.colormap;
-
 	state->movetype		= ent->v.movetype;
 	state->sequence		= ent->v.sequence;
 	state->framerate	= ent->v.framerate;
@@ -1296,7 +1306,6 @@ int AddToFullPack( struct entity_state_s *state, int e, edict_t *ent, edict_t *h
 	if( ent->v.owner )
 	{
 		int owner = ENTINDEX( ent->v.owner );
-
 		// Only care if owned by a player
 		if( owner >= 1 && owner <= gpGlobals->maxClients )
 		{
@@ -1326,10 +1335,8 @@ int AddToFullPack( struct entity_state_s *state, int e, edict_t *ent, edict_t *h
 		state->gaitsequence	= ent->v.gaitsequence;
 		state->spectator	= ent->v.flags & FL_SPECTATOR;
 		state->friction		= ent->v.friction;
-
 		state->gravity		= ent->v.gravity;
 		//state->team		= ent->v.team;
-
 		state->usehull		= ( ent->v.flags & FL_DUCKING ) ? 1 : 0;
 		state->health		= (int)ent->v.health;
 	}
@@ -1387,7 +1394,6 @@ void CreateBaseline( int player, int eindex, struct entity_state_s *baseline, st
 		baseline->solid		= SOLID_SLIDEBOX;
 		baseline->framerate	= 1.0;
 		baseline->gravity	= 1.0;
-
 	}
 	else
 	{
@@ -1475,7 +1481,6 @@ void Entity_Encode( struct delta_s *pFields, const unsigned char *from, const un
 		DELTA_UNSETBYINDEX( pFields, entity_field_alias[FIELD_ORIGIN0].field );
 		DELTA_UNSETBYINDEX( pFields, entity_field_alias[FIELD_ORIGIN1].field );
 		DELTA_UNSETBYINDEX( pFields, entity_field_alias[FIELD_ORIGIN2].field );
-
 		DELTA_UNSETBYINDEX( pFields, entity_field_alias[FIELD_ANGLES0].field );
 		DELTA_UNSETBYINDEX( pFields, entity_field_alias[FIELD_ANGLES1].field );
 		DELTA_UNSETBYINDEX( pFields, entity_field_alias[FIELD_ANGLES2].field );
@@ -1563,8 +1568,8 @@ void Player_Encode( struct delta_s *pFields, const unsigned char *from, const un
 #define CUSTOMFIELD_ANGLES1			4
 #define CUSTOMFIELD_ANGLES2			5
 #define CUSTOMFIELD_SKIN			6
-#define CUSTOMFIELD_SEQUENCE			7
-#define CUSTOMFIELD_ANIMTIME			8
+#define CUSTOMFIELD_SEQUENCE		7
+#define CUSTOMFIELD_ANIMTIME		8
 
 entity_field_alias_t custom_entity_field_alias[] =
 {
@@ -1662,6 +1667,7 @@ void RegisterEncoders( void )
 int GetWeaponData( struct edict_s *player, struct weapon_data_s *info )
 {
 	memset( info, 0, MAX_WEAPONS * sizeof(weapon_data_t) );
+
 #if CLIENT_WEAPONS
 	int i;
 	weapon_data_t *item;
@@ -1679,7 +1685,6 @@ int GetWeaponData( struct edict_s *player, struct weapon_data_s *info )
 		{
 			// there's a weapon here. Should I pack it?
 			CBasePlayerItem *pPlayerItem = pl->m_rgpPlayerItems[i];
-
 			while( pPlayerItem )
 			{
 				gun = (CBasePlayerWeapon *)pPlayerItem->GetWeaponPtr();
@@ -1688,14 +1693,12 @@ int GetWeaponData( struct edict_s *player, struct weapon_data_s *info )
 					ItemInfo II = {0};
 					// Get The ID.
 					gun->GetItemInfo( &II );
-
 					if( II.iId >= 0 && II.iId < MAX_WEAPONS )
 					{
 						item = &info[II.iId];
-					 	
+					 
 						item->m_iId			= II.iId;
 						item->m_iClip			= gun->m_iClip;
-
 						item->m_flTimeWeaponIdle	= Q_max( gun->m_flTimeWeaponIdle, -0.001f );
 						item->m_flNextPrimaryAttack	= Q_max( gun->m_flNextPrimaryAttack, -0.001f );
 						item->m_flNextSecondaryAttack	= Q_max( gun->m_flNextSecondaryAttack, -0.001f );
@@ -1707,7 +1710,6 @@ int GetWeaponData( struct edict_s *player, struct weapon_data_s *info )
 						item->iuser1			= gun->m_chargeReady;
 						item->iuser2			= gun->m_fInAttack;
 						item->iuser3			= gun->m_fireState;
-
 						//item->m_flPumpTime		= max( gun->m_flPumpTime, -0.001 );
 					}
 				}
@@ -1731,6 +1733,7 @@ void UpdateClientData( const struct edict_s *ent, int sendweapons, struct client
 {
 	if( !ent || !ent->pvPrivateData )
 		return;
+
 	entvars_t *pev = (entvars_t *)&ent->v;
 	CBasePlayer *pl = (CBasePlayer *)( CBasePlayer::Instance( pev ) );
 	entvars_t *pevOrg = NULL;
@@ -1748,9 +1751,7 @@ void UpdateClientData( const struct edict_s *ent, int sendweapons, struct client
 
 	cd->flags		= pev->flags;
 	cd->health		= pev->health;
-
 	cd->viewmodel		= MODEL_INDEX( STRING( pev->viewmodel ) );
-
 	cd->waterlevel		= pev->waterlevel;
 	cd->watertype		= pev->watertype;
 	cd->weapons		= pev->weapons;
@@ -1768,11 +1769,9 @@ void UpdateClientData( const struct edict_s *ent, int sendweapons, struct client
 	cd->waterjumptime	= pev->teleport_time;
 
 	strcpy( cd->physinfo, ENGINE_GETPHYSINFO( ent ) );
-
 	cd->maxspeed		= pev->maxspeed;
 	cd->fov			= pev->fov;
 	cd->weaponanim		= pev->weaponanim;
-
 	cd->pushmsec		= pev->pushmsec;
 
 	// Spectator mode
@@ -1787,6 +1786,7 @@ void UpdateClientData( const struct edict_s *ent, int sendweapons, struct client
 		cd->iuser1		= pev->iuser1;
 		cd->iuser2		= pev->iuser2;
 	}
+
 #if CLIENT_WEAPONS
 	if( sendweapons )
 	{
@@ -1812,9 +1812,7 @@ void UpdateClientData( const struct edict_s *ent, int sendweapons, struct client
 				{
 					ItemInfo II = {0};
 					gun->GetItemInfo( &II );
-
 					cd->m_iId = II.iId;
-
 					cd->vuser3.z = gun->m_iSecondaryAmmoType;
 					cd->vuser4.x = gun->m_iPrimaryAmmoType;
 					cd->vuser4.y = pl->m_rgAmmo[gun->m_iPrimaryAmmoType];
@@ -1870,6 +1868,7 @@ void CmdEnd( const edict_t *player )
 
 	if( !pl )
 		return;
+
 	if( pl->pev->groupinfo != 0 )
 	{
 		UTIL_UnsetGroupTrace();
@@ -1943,7 +1942,6 @@ void CreateInstancedBaselines( void )
 {
 	/*int iret = 0;
 	entity_state_t state;
-
 	memset( &state, 0, sizeof(state) );*/
 
 	// Create any additional baselines here for things like grendates, etc.
@@ -1958,7 +1956,7 @@ void CreateInstancedBaselines( void )
 InconsistentFile
 
 One of the ENGINE_FORCE_UNMODIFIED files failed the consistency check for the specified player
- Return 0 to allow the client to continue, 1 to force immediate disconnection ( with an optional disconnect message of up to 256 characters )
+Return 0 to allow the client to continue, 1 to force immediate disconnection ( with an optional disconnect message of up to 256 characters )
 ================================
 */
 int InconsistentFile( const edict_t *player, const char *filename, char *disconnect_message )
@@ -1978,10 +1976,8 @@ int InconsistentFile( const edict_t *player, const char *filename, char *disconn
 ================================
 AllowLagCompensation
 
- The game .dll should return 1 if lag compensation should be allowed ( could also just set
-  the sv_unlag cvar.
- Most games right now should return 0, until client-side weapon prediction code is written
-  and tested for them ( note you can predict weapons, but not do lag compensation, too, 
+The game .dll should return 1 if lag compensation should be allowed ( could also just set  the sv_unlag cvar. Most games right now should return 0, until client-side weapon prediction code is written
+and tested for them ( note you can predict weapons, but not do lag compensation, too,
   if you want.
 ================================
 */

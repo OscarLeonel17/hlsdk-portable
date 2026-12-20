@@ -402,86 +402,45 @@ void Player_DoCounterAttack( CBasePlayer *pPlayer )
 	g_flContraEndTime[slot] = gpGlobals->time + flDur;
 	pPlayer->m_flNextAttack = UTIL_WeaponTimeBase() + flDur;
 }
-void Player_OnCheckpointRespawn( CBasePlayer *pPlayer )
-{
-	if( !pPlayer || !pPlayer->IsAlive() )
-		return;
-
-	int slot = PendingSwitchSlot( pPlayer );
-	if( g_flRespawnUnfreezeTime[slot] > gpGlobals->time + 3.00f )
-		return;
-
-	g_flRespawnUnfreezeTime[slot] = gpGlobals->time + 3.00f;
-	pPlayer->EnableControl( FALSE );
-	pPlayer->m_flNextAttack = UTIL_WeaponTimeBase() + 3.00f;
-}
-static void ResetSprintAndRegen( CBasePlayer *pPlayer )
-{
-	if( !pPlayer )
-		return;
-
-	int slot = PendingSwitchSlot( pPlayer );
-	g_bPlayerSprinting[slot] = FALSE;
-	g_bPlayerRegening[slot] = FALSE;
-	g_flSprintArmorCarry[slot] = 0.0f;
-	g_flSprintLastTick[slot] = gpGlobals->time;
-	g_flPlayerLastDamage[slot] = 0.0f;
-	g_flPlayerNextRegen[slot] = 0.0f;
-	g_flPlayerNextBreathe[slot] = 0.0f;
-	g_bPlayerWasLowHP[slot] = FALSE;
-	STOP_SOUND( ENT( pPlayer->pev ), CHAN_STATIC, "player/breathe1.wav" );
-	pPlayer->pev->maxspeed = 0.0f;
-	g_flRespawnUnfreezeTime[slot] = 0.0f;
-	pPlayer->EnableControl( TRUE );
-	ResetCounterAttack( pPlayer );
-}
-
-static void UpdateSprintAndRegen( CBasePlayer *pPlayer )
-{
-	if( !pPlayer || !pPlayer->IsAlive() )
-		return;
-
-	int slot = PendingSwitchSlot( pPlayer );
-	float flNow = gpGlobals->time;
-	float flDt = flNow - g_flSprintLastTick[slot];
-	g_flSprintLastTick[slot] = flNow;
-	if( flDt < 0.0f || flDt > 0.25f )
-		flDt = 0.0f;
-		if( g_flRespawnUnfreezeTime[slot] > 0.0f && flNow >= g_flRespawnUnfreezeTime[slot] )
+if( !g_pGameRules->FPlayerCanTakeDamage( this, pAttacker ) )
 	{
-		g_flRespawnUnfreezeTime[slot] = 0.0f;
-		pPlayer->EnableControl( TRUE );
+		// Refuse the damage
+		return 0;
 	}
-	
-    UpdateCounterAttack( pPlayer );
-    
-	// 1. Control de velocidad y gasto de bateria HEV al usar +supercorrer
-	if( g_bPlayerSprinting[slot] )
+
+	// Inmortalidad (respawn) y Escudo (+escudo) usan timers propios, sin tocar FL_GODMODE
 	{
-		BOOL bHasSuit = ( pPlayer->pev->weapons & ( 1 << WEAPON_SUIT ) ) ? TRUE : FALSE;
+		int iProtSlot = PendingSwitchSlot( this );
+		if( gpGlobals->time < g_flImmortalEndTime[iProtSlot] || gpGlobals->time < g_flShieldEndTime[iProtSlot] )
+			return 0;
+	}
 
-		if( bHasSuit && pPlayer->pev->armorvalue > 0.0f )
+	// keep track of amount of damage last sustained
+	m_lastDamageAmount = (int)flDamage;
+
+	// Armor. 
+	if( !( pev->flags & FL_GODMODE ) && pev->armorvalue && !( bitsDamageType & ( DMG_FALL | DMG_DROWN ) ) )// armor doesn't protect against fall or drown damage!
+	{
+		float flNew = flDamage * flRatio;
+
+		float flArmor;
+
+		flArmor = ( flDamage - flNew ) * flBonus;
+
+		// Does this use more armor than we have?
+		if( flArmor >= pev->armorvalue )
 		{
-			pPlayer->pev->maxspeed = SPRINT_SPEED_SUIT;
-
-			// Solo gasta bateria si realmente se esta moviendo rapido
-			if( pPlayer->pev->velocity.Length2D() > 260.0f && flDt > 0.0f )
-			{
-				g_flSprintArmorCarry[slot] += SPRINT_ARMOR_DRAIN_RATE * flDt;
-				int iDrain = (int)g_flSprintArmorCarry[slot];
-				if( iDrain > 0 )
-				{
-					g_flSprintArmorCarry[slot] -= (float)iDrain;
-					pPlayer->pev->armorvalue -= (float)iDrain;
-					if( pPlayer->pev->armorvalue <= 0.0f )
-					{
-						pPlayer->pev->armorvalue = 0.0f;
-						g_flSprintArmorCarry[slot] = 0.0f;
-						EMIT_SOUND( ENT( pPlayer->pev ), CHAN_STATIC, "gordon/armor_empty.wav", 1.0f, ATTN_NORM );
-					}
-				}
-			}
+			flArmor = pev->armorvalue;
+			flArmor *= ( 1 / flBonus );
+			flNew = flDamage - flArmor;
+			pev->armorvalue = 0;
+			EMIT_SOUND( ENT(pev), CHAN_AUTO, "player/gordon/armor_empty.wav", 1.0f, ATTN_NONE );
 		}
+		else
+			pev->armorvalue -= flArmor;
+
+		flDamage = flNew;
+	}
 		else
 		{
 			// Sin bateria o sin traje: limitado a 300
@@ -1510,9 +1469,26 @@ entvars_t *g_pevLastInflictor;  // Set in combat.cpp.  Used to pass the damage i
 void CBasePlayer::Killed( entvars_t *pevAttacker, int iGib )
 {
 	CSound *pSound;
+	int iDeathSlot = PendingSwitchSlot( this );
+	BOOL bDiedDrowned = g_bDiedDrowned[iDeathSlot];
+	BOOL bWillGib = ( ( pev->health < -40 && iGib != GIB_NEVER ) || iGib == GIB_ALWAYS ) ? TRUE : FALSE;
+
 	ResetSprintAndRegen( this );
 	STOP_SOUND( ENT( pev ), CHAN_STATIC, "player/tinnitus.wav" );
-	EMIT_SOUND( ENT( pev ), CHAN_STREAM, "player/gordon/gameover.wav", 1.0f, ATTN_NONE );
+	STOP_SOUND( ENT( pev ), CHAN_STREAM, "player/gordon/sonic_drown.wav" );
+
+	// Oculta botones tactiles al morir
+	CLIENT_COMMAND( edict(), "_death_hide_buttons\n" );
+
+	if( bDiedDrowned )
+	{
+		CLIENT_COMMAND( edict(), "_gameover_trigger 3\n" );
+	}
+	else
+	{
+		EMIT_SOUND( ENT( pev ), CHAN_STREAM, "player/gordon/gameover.wav", 1.0f, ATTN_NONE );
+		CLIENT_COMMAND( edict(), bWillGib ? "_gameover_trigger 2\n" : "_gameover_trigger 1\n" );
+	}
 
 	// Holster weapon immediately, to allow it to cleanup
 	if( m_pActiveItem )
@@ -1573,7 +1549,7 @@ void CBasePlayer::Killed( entvars_t *pevAttacker, int iGib )
 	if( g_pGameRules->IsMultiplayer())
 		pev->solid = SOLID_NOT;
 
-	if( ( pev->health < -40 && iGib != GIB_NEVER ) || iGib == GIB_ALWAYS )
+	if( bWillGib )
 	{
 		pev->solid = SOLID_NOT;
 		GibMonster();	// This clears pev->model
@@ -1596,7 +1572,8 @@ void CBasePlayer::Killed( entvars_t *pevAttacker, int iGib )
 		return;
 	}
 
-	DeathSound();
+	if( !bDiedDrowned )
+		DeathSound();
 
 	pev->angles.x = 0;
 	pev->angles.z = 0;
@@ -1812,9 +1789,11 @@ void CBasePlayer::WaterMove()
 	// waterlevel 2 - waist in water
 	// waterlevel 3 - head in water
 
+	int iWaterSlot = PendingSwitchSlot( this );
 	if( pev->waterlevel != 3 ) 
 	{
-		// not underwater
+		// Al salir del agua: corta sonic_drown.wav y limpia blur al instante
+		StopDrownSequence( this, TRUE );
 
 		// play 'up for air' sound
 		if( pev->air_finished < gpGlobals->time )
@@ -1828,13 +1807,6 @@ void CBasePlayer::WaterMove()
 		// if we took drowning damage, give it back slowly
 		if( m_idrowndmg > m_idrownrestored )
 		{
-			// set drowning damage bit.  hack - dmg_drownrecover actually
-			// makes the time based damage code 'give back' health over time.
-			// make sure counter is cleared so we start count correctly.
-
-			// NOTE: this actually causes the count to continue restarting
-			// until all drowning damage is healed.
-
 			m_bitsDamageType |= DMG_DROWNRECOVER;
 			m_bitsDamageType &= ~DMG_DROWN;
 			m_rgbTimeBasedDamage[itbd_DrownRecover] = 0;
@@ -1842,29 +1814,84 @@ void CBasePlayer::WaterMove()
 	}
 	else
 	{	// fully under water
-		// stop restoring damage while underwater
 		m_bitsDamageType &= ~DMG_DROWNRECOVER;
 		m_rgbTimeBasedDamage[itbd_DrownRecover] = 0;
 
 		if( pev->air_finished < gpGlobals->time )		// drown!
 		{
-			if( pev->pain_finished < gpGlobals->time )
+			// Inicia sonic_drown.wav (21s) en CHAN_STREAM para no pisar otros sonidos
+			if( !g_bDrownSoundPlaying[iWaterSlot] )
 			{
-				// take drowning damage
+				g_bDrownSoundPlaying[iWaterSlot] = TRUE;
+				g_flDrownStartTime[iWaterSlot] = gpGlobals->time;
+				g_bDrownWarnBlurSent[iWaterSlot] = FALSE;
+				g_flDrownNextPain[iWaterSlot] = gpGlobals->time + 0.5f;
+				STOP_SOUND( ENT( pev ), CHAN_STREAM, "player/gordon/sonic_drown.wav" );
+				EMIT_SOUND( ENT( pev ), CHAN_STREAM, "player/gordon/sonic_drown.wav", 1.0f, ATTN_NONE );
+			}
+
+			float flDrownElapsed = gpGlobals->time - g_flDrownStartTime[iWaterSlot];
+
+			// 18.78s: aviso borroso suave
+			if( !g_bDrownWarnBlurSent[iWaterSlot] && flDrownElapsed >= DROWN_BLUR_WARN_TIME )
+			{
+				g_bDrownWarnBlurSent[iWaterSlot] = TRUE;
+				CLIENT_COMMAND( edict(), "cl_hloe_screen_blur 3\n" );
+			}
+
+			// 19.60s: inicia secuencia cinematografica de 1.40s hacia muerte por ahogamiento
+			if( !g_bDrownAnimActive[iWaterSlot] && flDrownElapsed >= DROWN_ANIM_START_TIME )
+			{
+				StartDrownDeathAnim( this );
+			}
+
+			// Si ya esta en la animacion final de 1.40s, al cumplirse mata con modo ahogado
+			if( g_bDrownAnimActive[iWaterSlot] )
+			{
+				if( gpGlobals->time - g_flDrownAnimStart[iWaterSlot] >= ( DROWN_DEATH_TIME - DROWN_ANIM_START_TIME ) )
+				{
+					g_bDiedDrowned[iWaterSlot] = TRUE;
+					pev->takedamage = DAMAGE_AIM;
+					g_flImmortalEndTime[iWaterSlot] = 0.0f;
+					g_flShieldEndTime[iWaterSlot] = 0.0f;
+					TakeDamage( VARS( eoNullEntity ), VARS( eoNullEntity ), pev->health + 100.0f, DMG_DROWN | DMG_NEVERGIB );
+				}
+			}
+			else if( pev->pain_finished < gpGlobals->time )
+			{
 				pev->dmg += 1;
 				if( pev->dmg > 5 )
 					pev->dmg = 5;
-				TakeDamage( VARS( eoNullEntity ), VARS( eoNullEntity ), pev->dmg, DMG_DROWN );
-				pev->pain_finished = gpGlobals->time + 1;
 
-				// track drowning damage, give it back when
-				// player finally takes a breath
+				// Si el dano iba a matarlo ya, dispara primero la animacion en 1ra persona
+				if( pev->health <= pev->dmg && gpGlobals->time >= g_flImmortalEndTime[iWaterSlot] && gpGlobals->time >= g_flShieldEndTime[iWaterSlot] )
+				{
+					StartDrownDeathAnim( this );
+				}
+				else
+				{
+					TakeDamage( VARS( eoNullEntity ), VARS( eoNullEntity ), pev->dmg, DMG_DROWN );
+					m_idrowndmg += (int)pev->dmg;
 
-				m_idrowndmg += (int)pev->dmg;
-			} 
+					// Quejidos de ahogamiento en CHAN_AUTO para no cortar sonic_drown ni otros audios
+					if( gpGlobals->time >= g_flDrownNextPain[iWaterSlot] )
+					{
+						g_flDrownNextPain[iWaterSlot] = gpGlobals->time + 1.8f;
+						switch( RANDOM_LONG( 0, 2 ) )
+						{
+						case 0: EMIT_SOUND( ENT( pev ), CHAN_AUTO, "player/gordon/drown_pain1.wav", 1.0f, ATTN_NONE ); break;
+						case 1: EMIT_SOUND( ENT( pev ), CHAN_AUTO, "player/gordon/drown_pain2.wav", 1.0f, ATTN_NONE ); break;
+						case 2: EMIT_SOUND( ENT( pev ), CHAN_AUTO, "player/gordon/drown_pain3.wav", 1.0f, ATTN_NONE ); break;
+						}
+					}
+				}
+
+				pev->pain_finished = gpGlobals->time + 1.0f;
+			}
 		}
 		else
 		{
+			StopDrownSequence( this, TRUE );
 			m_bitsDamageType &= ~DMG_DROWN;
 		}
 	}
@@ -3548,6 +3575,10 @@ void CBasePlayer::Spawn( void )
 	ResetSprintAndRegen( this );
 	STOP_SOUND( ENT( pev ), CHAN_STATIC, "player/tinnitus.wav" );
 	STOP_SOUND( ENT( pev ), CHAN_STREAM, "player/gordon/gameover.wav" );
+	STOP_SOUND( ENT( pev ), CHAN_STREAM, "player/gordon/sonic_drown.wav" );
+	CLIENT_COMMAND( edict(), "cl_hloe_screen_blur 0\n" );
+	CLIENT_COMMAND( edict(), "_gameover_hide\n" );
+	UTIL_ScreenFade( this, Vector( 0, 0, 0 ), 0.35f, 0.0f, 255, FFADE_IN );
 	m_flStartCharge = gpGlobals->time;
 	pev->classname = MAKE_STRING( "player" );
 	pev->health = 250;
@@ -3644,6 +3675,11 @@ void CBasePlayer::Spawn( void )
 	g_pGameRules->PlayerSpawn( this );
 	if( strnicmp( STRING( gpGlobals->mapname ), "c0a0", 4 ) != 0 )
 	{
+		// Entrega primero el traje y la palanca al entrar al mapa
+		if( !( pev->weapons & ( 1 << WEAPON_SUIT ) ) )
+			GiveNamedItem( "item_suit" );
+		GiveNamedItem( "weapon_crowbar" );
+
 		// Regalo al respawnear: 1 bateria para escudo (+15) y 5 balas explosivas de MP5
 		if( ( pev->weapons & ( 1 << WEAPON_SUIT ) ) && pev->armorvalue < MAX_NORMAL_BATTERY )
 			GiveNamedItem( "item_battery" );
@@ -3652,7 +3688,7 @@ void CBasePlayer::Spawn( void )
 
 		GiveAmmo( 5, "ARgrenades", M203_GRENADE_MAX_CARRY );
 
-	// Inmoviliza al jugador mientras dura la camara de respawn (5.00 seg)
+		// Inmoviliza al jugador mientras dura la camara de respawn (5.00 seg)
 		int slot = PendingSwitchSlot( this );
 		g_flRespawnUnfreezeTime[slot] = gpGlobals->time + 5.00f;
 		EnableControl( FALSE );
@@ -3694,10 +3730,14 @@ void CBasePlayer::Precache( void )
 
 	m_flFlashLightTime = 1;
 	PRECACHE_SOUND( "player/gordon/gameover.wav" );
+	PRECACHE_SOUND( "player/gordon/armor_empty.wav" );
+	PRECACHE_SOUND( "player/gordon/sonic_drown.wav" );
+	PRECACHE_SOUND( "player/gordon/drown_pain1.wav" );
+	PRECACHE_SOUND( "player/gordon/drown_pain2.wav" );
+	PRECACHE_SOUND( "player/gordon/drown_pain3.wav" );
 	PRECACHE_SOUND( "player/tinnitus.wav" );
 	PRECACHE_SOUND( "misc/respawn_turn.wav" );
 	PRECACHE_SOUND( "misc/respawn_zoom.wav" );
-	PRECACHE_SOUND( "gordon/armor_empty.wav");
 	PRECACHE_SOUND( "player/breathe1.wav" );
 	PRECACHE_SOUND( "misc/headshot.wav" );
 	PRECACHE_SOUND( "weapons/Crowbar/contrattack.wav" );
@@ -3806,7 +3846,18 @@ int slot = PendingSwitchSlot( this );
 	g_flPlayerNextBreathe[slot] = 0.0f;
 	g_bPlayerWasLowHP[slot] = FALSE;
 	g_flRespawnUnfreezeTime[slot] = 0.0f;
+	g_bImmortalPending[slot] = FALSE;
+	g_flImmortalEndTime[slot] = 0.0f;
+	g_iImmortalLastSec[slot] = 0;
+	g_flShieldEndTime[slot] = 0.0f;
+	g_iShieldLastSec[slot] = 0;
+	g_bDiedDrowned[slot] = FALSE;
+	StopDrownSequence( this, TRUE );
 	STOP_SOUND( ENT( pev ), CHAN_STATIC, "player/breathe1.wav" );
+	STOP_SOUND( ENT( pev ), CHAN_STREAM, "player/gordon/sonic_drown.wav" );
+	CLIENT_COMMAND( edict(), "cl_hloe_screen_blur 0\n" );
+	CLIENT_COMMAND( edict(), "_gameover_hide\n" );
+	UTIL_ScreenFade( this, Vector( 0, 0, 0 ), 0.35f, 0.0f, 255, FFADE_IN );
 	ResetCounterAttack( this );
 
 	return status;
