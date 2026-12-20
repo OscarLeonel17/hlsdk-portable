@@ -26,15 +26,14 @@
 #define DMG_IMAGE_NERVE		5
 #define DMG_IMAGE_RAD		6
 #define DMG_IMAGE_SHOCK		7
-
 //tf defines
 #define DMG_IMAGE_CALTROP	8
 #define DMG_IMAGE_TRANQ		9
 #define DMG_IMAGE_CONCUSS	10
 #define DMG_IMAGE_HALLUC	11
 #define NUM_DMG_TYPES		12
-// instant damage
 
+// instant damage
 #define DMG_GENERIC			0			// generic damage was done
 #define DMG_CRUSH			(1 << 0)	// crushed by falling or moving object
 #define DMG_BULLET			(1 << 1)	// shot
@@ -80,21 +79,42 @@
 
 // TF Healing Additions for TakeHealth
 #define DMG_IGNORE_MAXHEALTH	DMG_IGNITE
-
 // TF Redefines since we never use the originals
 #define DMG_NAIL				DMG_SLASH
 #define DMG_NOT_SELF			DMG_FREEZE
-
 #define DMG_TRANQ				DMG_MORTAR
 #define DMG_CONCUSS				DMG_SONIC
+
+// Modos de pantalla Game Over
+#define GAMEOVER_MODE_NONE		0
+#define GAMEOVER_MODE_NORMAL	1
+#define GAMEOVER_MODE_BRUTAL	2
+#define GAMEOVER_MODE_DROWN		3
+
+#define DROWN_MAX_BUBBLES		28
+
+// Variables compartidas con cl_dll/view.cpp
+extern int g_iPlayerWaterLevel;
+extern int g_bRespawnBarsActive;
+extern int g_bDrownAnimActive;
 
 typedef struct
 {
 	float fExpire;
 	float fBaseline;
 	int	x, y;
-}DAMAGE_IMAGE;
-	
+} DAMAGE_IMAGE;
+
+typedef struct
+{
+	float x;		// posicion normalizada [0..1]
+	float y;		// posicion normalizada [0..1]
+	float speed;	// velocidad de subida
+	float size;		// tamano base en pixeles
+	float wobble;	// fase de oscilacion horizontal
+	float alpha;	// opacidad base [0..1]
+} DROWN_BUBBLE;
+
 //
 //-----------------------------------------------------
 //
@@ -105,8 +125,17 @@ public:
 	virtual int VidInit( void );
 	virtual int Draw( float fTime );
 	virtual void Reset( void );
-	int MsgFunc_Health( const char *pszName,  int iSize, void *pbuf );
-	int MsgFunc_Damage( const char *pszName,  int iSize, void *pbuf );
+	int MsgFunc_Health( const char *pszName, int iSize, void *pbuf );
+	int MsgFunc_Damage( const char *pszName, int iSize, void *pbuf );
+
+	// Game Over y secuencia de ahogamiento
+	void TriggerGameOver( int iMode );
+	void HideGameOver( void );
+	void RetryGameOver( void );
+	void MenuGameOver( void );
+	void StartDrownAnim( void );
+	void StopDrownAnim( void );
+
 	int m_iHealth;
 	int m_HUD_dmg_bio;
 	int m_HUD_cross;
@@ -118,15 +147,39 @@ private:
 	HSPRITE m_hSprite;
 	HSPRITE m_hDamage;
 	HSPRITE m_hBloodSprite;
+	HSPRITE m_hGameOverNormal;
+	HSPRITE m_hGameOverBrutal;
+	HSPRITE m_hGameOverDrown;
+
 	float m_flLowHealthBlur;
 	float m_flDamageBlood;
-	
+
+	// Estado de Game Over
+	int m_bGameOverPending;
+	int m_bGameOverActive;
+	int m_iGameOverMode;
+	int m_iGameOverQuoteIdx;
+	float m_flGameOverTimer;
+	float m_flGameOverFade;
+
+	// Estado de burbujas de ahogamiento
+	float m_flDrownTime;
+	DROWN_BUBBLE m_Bubbles[DROWN_MAX_BUBBLES];
+
 	DAMAGE_IMAGE m_dmg[NUM_DMG_TYPES];
 	int m_bitsDamage;
+
 	int DrawPain( float fTime );
 	int DrawDamage( float fTime );
 	void DrawLowHealthEffects( void );
+	void DrawFullScreenSprite( HSPRITE hSprite, float flAlpha );
+	void DrawAspectSpriteCentered( HSPRITE hSprite, float flAlpha );
+	void DrawCinematicBars( float flRatio );
+	void DrawDrownSequence( float flDt );
+	void DrawGameOver( float flDt );
+	void InitDrownBubbles( void );
 	void CalcDamageDirection( vec3_t vecFrom );
 	void UpdateTiles( float fTime, long bits );
 };
+
 #endif // HEALTH_H

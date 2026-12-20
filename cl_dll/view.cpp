@@ -24,8 +24,7 @@
 #include "hltv.h"
 #include "view.h"
 
-extern "C" 
-{
+extern "C" {
 	float vecNewViewAngles[3];
 	int iHasNewViewAngles;
 	float vecNewViewOrigin[3];
@@ -33,8 +32,7 @@ extern "C"
 	int iIsSpectator;
 }
 
-extern "C" 
-{
+extern "C" {
 	int CL_IsThirdPerson( void );
 	void CL_CameraOffset( float *ofs );
 
@@ -68,9 +66,15 @@ extern cvar_t	*cl_vsmoothing;
 extern cvar_t	*cl_viewbob;
 extern Vector   dead_viewangles;
 
+// === VARIABLES COMPARTIDAS CON cl_dll/health.h / health.cpp ===
+extern int g_iPlayerWaterLevel;
+extern int g_bRespawnBarsActive;
+extern int g_bDrownAnimActive;
+
 // === CAMARA DE MUERTE Y RESPAWN (tercera persona) ===
 extern int g_bDeathCam;   // definido en in_camera.cpp
 void V_GetChaseOrigin( float * angles, float * origin, float distance, float * returnvec );
+
 cvar_t *cl_deathcam;        // 1 = activar camara de muerte en tercera persona
 cvar_t *cl_deathcam_dist;   // distancia final de la camara
 cvar_t *cl_deathcam_pitch;  // inclinacion (grados, positivo = mira hacia abajo)
@@ -84,6 +88,12 @@ static float g_flRespawnCamDuration = 5.00f;
 static bool  g_bRespawnTurnPlayed   = false;
 static bool  g_bRespawnZoomPlayed   = false;
 static bool  g_bDiedPendingRespawn  = false;
+
+// === GIRO RAPIDO 180° ESTILO CS:GO / PS3 ===
+static cvar_t *cl_spin180_time      = NULL;
+static bool    g_bSpin180Active     = false;
+static float   g_flSpin180Start     = -1.0f;
+static float   g_flSpin180LastOffset = 0.0f;
 
 static bool V_IsTrainIntroMap( void )
 {
@@ -148,6 +158,7 @@ cvar_t	*cl_bob;
 cvar_t	*cl_bobup;
 cvar_t	*cl_waterdist;
 cvar_t	*cl_chasedist;
+
 cvar_t *cl_rollangles;
 cvar_t *cl_rollspeed;
 cvar_t *cl_tiltextra;
@@ -352,6 +363,21 @@ void Cmd_TPShoulderSwap( void )
 	g_flTPShoulderSignTarget = ( g_flTPShoulderSignTarget > 0.0f ) ? -1.0f : 1.0f;
 }
 
+void Cmd_Spin180( void )
+{
+	if ( g_bSpin180Active || g_bRespawnCamActive || g_bDrownAnimActive || gEngfuncs.IsSpectateOnly() )
+		return;
+
+	g_bSpin180Active = true;
+	g_flSpin180Start = -1.0f;
+	g_flSpin180LastOffset = 0.0f;
+}
+
+void Cmd_Spin180Up( void )
+{
+	// No hace nada al soltar si tu boton usa +spin180
+}
+
 extern "C" int CL_IsSuperSprinting( void )
 {
 	return g_bSprinting ? 1 : 0;
@@ -370,6 +396,7 @@ extern "C" float CL_GetCrowbarSeqDuration( int iSeq, float flFallback )
 		if ( pseqdesc->fps > 0.0f && pseqdesc->numframes > 0 )
 			return (float)pseqdesc->numframes / pseqdesc->fps;
 	}
+
 	return flFallback;
 }
 
@@ -393,7 +420,7 @@ float V_CalcBob( struct ref_params_s *pparams )
 	if( pparams->onground == -1 ||
 		 pparams->time == lasttime )
 	{
-		return bob;	
+		return bob;		
 	}
 
 	lasttime = pparams->time;
@@ -401,7 +428,7 @@ float V_CalcBob( struct ref_params_s *pparams )
 	bobtime += pparams->frametime;
 	cycle = bobtime - (int)( bobtime / cl_bobcycle->value ) * cl_bobcycle->value;
 	cycle /= cl_bobcycle->value;
-
+	
 	if( cycle < cl_bobup->value )
 	{
 		cycle = M_PI_F * cycle / cl_bobup->value;
@@ -435,6 +462,7 @@ float V_CalcRoll( vec3_t angles, vec3_t velocity, float rollangle, float rollspe
 	side = fabs( side );
 
 	value = rollangle;
+
 	if( side < rollspeed )
 	{
 		side = side * value / rollspeed;
@@ -475,6 +503,7 @@ void V_CalcViewModelLag( struct ref_params_s *pparams, vec3_t &origin, vec3_t &a
 
 	static vec3_t m_vecLastFacing;
 	static bool s_bLagInit = false;
+
 	vec3_t forward, right, up;
 	AngleVectors( original_angles, forward, right, up ); 
 
@@ -531,15 +560,15 @@ V_CalcGunAngle
 void V_CalcGunAngle( struct ref_params_s *pparams )
 {	
 	cl_entity_t *viewent;
-
+	
 	viewent = gEngfuncs.GetViewModel();
 	if( !viewent )
 		return;
 
 	viewent->angles[YAW] = pparams->viewangles[YAW] + pparams->crosshairangle[YAW];
 	viewent->angles[PITCH] = -pparams->viewangles[PITCH] + pparams->crosshairangle[PITCH] * 0.25f;
-	viewent->angles[ROLL] -= v_idlescale * sin( pparams->time * v_iroll_cycle.value ) * v_iroll_level.value;
 
+	viewent->angles[ROLL] -= v_idlescale * sin( pparams->time * v_iroll_cycle.value ) * v_iroll_level.value;
 	viewent->angles[PITCH] -= v_idlescale * sin( pparams->time * v_ipitch_cycle.value ) * ( v_ipitch_level.value * 0.5f );
 	viewent->angles[YAW] -= v_idlescale * sin( pparams->time * v_iyaw_cycle.value ) * v_iyaw_level.value;
 
@@ -563,8 +592,8 @@ void V_CalcGunAngle( struct ref_params_s *pparams )
 	static float flOldVelZ = 0.0f;
 	static float flLandOffset = 0.0f;
 	static float flAirOffset = 0.0f;
-	float flVelZ = pparams->simvel[2];
 
+	float flVelZ = pparams->simvel[2];
 	if ( pparams->onground != -1 && flOldVelZ < -100.0f )
 	{
 		flLandOffset = flOldVelZ * 0.022f;
@@ -581,8 +610,8 @@ void V_CalcGunAngle( struct ref_params_s *pparams )
 
 	if ( flTargetAir > 3.2f ) flTargetAir = 5.0f;
 	if ( flTargetAir < -2.4f ) flTargetAir = -2.4f;
-	flAirOffset += ( flTargetAir - flAirOffset ) * Q_min( pparams->frametime * 8.0f, 1.0f );
 
+	flAirOffset += ( flTargetAir - flAirOffset ) * Q_min( pparams->frametime * 8.0f, 1.0f );
 	flLandOffset += ( 0.0f - flLandOffset ) * Q_min( pparams->frametime * 10.0f, 1.0f );
 
 	viewent->angles[PITCH] -= ( ( flLandOffset * 1.5f ) + ( flAirOffset * 2.2f ) ) * flJumpScale;
@@ -616,7 +645,6 @@ void V_CalcViewRoll( struct ref_params_s *pparams )
 		return;
 
 	side = V_CalcRoll( viewentity->angles, pparams->simvel, pparams->movevars->rollangle, pparams->movevars->rollspeed );
-
 	pparams->viewangles[ROLL] += side * V_AimCalmScale();
 
 	if( pparams->health <= 0 && ( pparams->viewheight[2] != 0 ) )
@@ -640,7 +668,6 @@ void V_CalcIntermissionRefdef( struct ref_params_s *pparams )
 
 	old = v_idlescale;
 	v_idlescale = 1;
-
 	V_AddIdle( pparams );
 
 	if( gEngfuncs.IsSpectateOnly() )
@@ -650,7 +677,6 @@ void V_CalcIntermissionRefdef( struct ref_params_s *pparams )
 	}
 
 	v_idlescale = old;
-
 	v_cl_angles = pparams->cl_viewangles;
 	v_origin = pparams->vieworg;
 	v_angles = pparams->viewangles;
@@ -659,14 +685,11 @@ void V_CalcIntermissionRefdef( struct ref_params_s *pparams )
 #define ORIGIN_BACKUP 64
 #define ORIGIN_MASK ( ORIGIN_BACKUP - 1 )
 
-typedef struct 
-{
+typedef struct {
 	float Origins[ORIGIN_BACKUP][3];
 	float OriginTime[ORIGIN_BACKUP];
-
 	float Angles[ORIGIN_BACKUP][3];
 	float AngleTime[ORIGIN_BACKUP];
-
 	int CurrentOrigin;
 	int CurrentAngle;
 } viewinterp_t;
@@ -683,10 +706,8 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 	vec3_t angles;
 	float bob, waterOffset;
 	static viewinterp_t ViewInterp;
-
 	static float oldz = 0;
 	static float lasttime;
-
 	vec3_t camAngles( 0, 0, 0 ), camForward, camRight, camUp;
 	cl_entity_t *pwater;
 
@@ -701,6 +722,9 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 
 	view = gEngfuncs.GetViewModel();
 
+	// Nivel de agua real del jugador (usado por health.cpp)
+	g_iPlayerWaterLevel = pparams->waterlevel;
+
 	// === CAMARA DE MUERTE: estado ===
 	static bool  s_bWasDead = false;
 	static float s_flDeathStart = 0.0f;
@@ -714,6 +738,52 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 	}
 	s_bWasDead = bDeathCam;
 
+	// === ANIMACION DE GIRO RAPIDO 180° (spin180 / +spin180) ===
+	if ( g_bSpin180Active )
+	{
+		if ( pparams->health <= 0 || g_bRespawnCamActive || g_bDrownAnimActive || gEngfuncs.IsSpectateOnly() )
+		{
+			g_bSpin180Active = false;
+			g_flSpin180Start = -1.0f;
+			g_flSpin180LastOffset = 0.0f;
+		}
+		else
+		{
+			if ( g_flSpin180Start < 0.0f || pparams->time < g_flSpin180Start )
+				g_flSpin180Start = pparams->time;
+
+			float flDur = ( cl_spin180_time && cl_spin180_time->value >= 0.05f ) ? cl_spin180_time->value : 0.18f;
+			float t = ( pparams->time - g_flSpin180Start ) / flDur;
+			if ( t >= 1.0f )
+				t = 1.0f;
+
+			// Curva ease-out: arranca rapido y frena limpio en 180° exactos
+			float flInv = 1.0f - t;
+			float flEase = 1.0f - flInv * flInv * flInv;
+
+			float flTargetOffset = -180.0f * flEase;
+			float flStep = flTargetOffset - g_flSpin180LastOffset;
+			g_flSpin180LastOffset = flTargetOffset;
+
+			vec3_t va;
+			gEngfuncs.GetViewAngles( va );
+			va[YAW] += flStep;
+			while ( va[YAW] > 180.0f )  va[YAW] -= 360.0f;
+			while ( va[YAW] < -180.0f ) va[YAW] += 360.0f;
+			gEngfuncs.SetViewAngles( va );
+
+			pparams->cl_viewangles[YAW] += flStep;
+			pparams->viewangles[YAW]    += flStep;
+
+			if ( t >= 1.0f )
+			{
+				g_bSpin180Active = false;
+				g_flSpin180Start = -1.0f;
+				g_flSpin180LastOffset = 0.0f;
+			}
+		}
+	}
+
 	// Si el jugador muere, desactiva el apuntado/sprint y marca pendiente para el checkpoint
 	if ( pparams->health <= 0 )
 	{
@@ -726,9 +796,10 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 		g_bDiedPendingRespawn = true;
 		g_bRespawnCamActive = false;
 		g_bRespawnCamPending = false;
+		g_bRespawnBarsActive = 0;
 	}
 
-	// Si murio y recargo su punto de control en campana: animacion de 3 segundos
+	// Si murio y recargo su punto de control en campana: animacion de 3 segundos (intacta)
 	if ( g_bDiedPendingRespawn && pparams->health > 0 && !gEngfuncs.IsSpectateOnly() )
 	{
 		g_bDiedPendingRespawn = false;
@@ -774,7 +845,27 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 		else
 		{
 			g_bRespawnCamActive = false;
+			// Desbloquea movimiento y disparo al instante al llegar a primera persona
+			gEngfuncs.pfnServerCmd( "_respawn_unfreeze\n" );
 		}
+	}
+
+	// Barras negras cinematograficas solo para la entrada de mapa (5.00s tipo GTA V)
+	g_bRespawnBarsActive = ( bRespawnCam && g_flRespawnCamDuration > 3.5f ) ? 1 : 0;
+
+	// Estado de animacion final de ahogamiento (1ra persona forzada, sin arma, mirada hacia arriba)
+	static float s_flDrownTiltStart = -1.0f;
+	bool bDrownCam = ( g_bDrownAnimActive && pparams->health > 0 && !gEngfuncs.IsSpectateOnly() );
+	if ( bDrownCam )
+	{
+		if ( s_flDrownTiltStart < 0.0f || pparams->time < s_flDrownTiltStart )
+			s_flDrownTiltStart = pparams->time;
+		V_SetAiming( false, false );
+		g_bSprinting = false;
+	}
+	else
+	{
+		s_flDrownTiltStart = -1.0f;
 	}
 
 	g_bDeathCam = ( bDeathCam || bRespawnCam ) ? 1 : 0;
@@ -862,6 +953,7 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 	{
 		int contents, waterDist, waterEntity;
 		vec3_t point;
+
 		waterDist = cl_waterdist->value;
 
 		if( pparams->hardware )
@@ -875,8 +967,8 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 					waterDist += ( pwater->curstate.scale * 16.0f );
 				}
 			}
-		}
-	
+		}	
+
 		VectorCopy( pparams->vieworg, point );
 
 		if( pparams->waterlevel == 2 )	
@@ -894,7 +986,6 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 		else
 		{
 			point[2] += waterDist;
-
 			for( i = 0; i < waterDist; i++ )
 			{
 				contents = gEngfuncs.PM_PointContents( point, NULL );
@@ -909,7 +1000,6 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 	pparams->vieworg[2] += waterOffset;
 
 	V_CalcViewRoll( pparams );
-
 	V_AddIdle( pparams );
 
 	if( pparams->health <= 0 )
@@ -925,11 +1015,12 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 
 	// === MEJORA SUTIL DE CAMARA DEL JUGADOR AL MOVERSE / STRAFE ===
 	float flCamTilt = ( cl_cam_tilt ? cl_cam_tilt->value : 1.0f ) * V_AimCalmScale();
-	if ( flCamTilt > 0.0f && pparams->health > 0 )
+	if ( flCamTilt > 0.0f && pparams->health > 0 && !bDrownCam )
 	{
 		static float flCamSideTilt = 0.0f;
 		float flSideVelCam = DotProduct( pparams->simvel, pparams->right );
 		flCamSideTilt += ( flSideVelCam - flCamSideTilt ) * Q_min( pparams->frametime * 7.0f, 1.0f );
+
 		// Inclinacion leve de camara al moverse lateralmente (como en BF3)
 		pparams->viewangles[ROLL] += ( flCamSideTilt / 320.0f ) * 1.4f * flCamTilt;
 
@@ -951,7 +1042,7 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 		}
 	}
 
-	if( CL_IsThirdPerson() && !bDeathCam && !bRespawnCam )
+	if( CL_IsThirdPerson() && !bDeathCam && !bRespawnCam && !bDrownCam )
 	{
 		vec3_t ofs;
 
@@ -965,7 +1056,6 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 			              strstr( szVMName, "squeak" ) );
 		}
 		bool bTPWant = ( cl_tpaim && cl_tpaim->value > 0.0f && pparams->health > 0 && s_bTPGun );
-
 		if ( bTPWant != g_bTPAimOn )
 		{
 			g_bTPAimOn = bTPWant;
@@ -976,7 +1066,6 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 			else
 				gEngfuncs.pfnClientCmd( "_tpaim_off\n" );
 		}
-
 		g_flTPAimDist = cl_tpaim_dist ? cl_tpaim_dist->value : 55.0f;
 		float flTPTarget = bTPWant ? 1.0f : 0.0f;
 		g_flTPAimBlend += ( flTPTarget - g_flTPAimBlend ) * Q_min( pparams->frametime * 7.0f, 1.0f );
@@ -984,7 +1073,6 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 			g_flTPAimBlend = flTPTarget;
 
 		ofs[0] = ofs[1] = ofs[2] = 0.0f;
-
 		CL_CameraOffset( (float *)&ofs );
 
 		VectorCopy( ofs, camAngles );
@@ -1015,13 +1103,11 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 			int iLocalIdx = ent ? ent->index : 1;
 			int iIgnoreEnt = -1;
 			pmtrace_t *pTrace = NULL;
-
 			for ( int loop = 0; loop < 4; loop++ )
 			{
 				pTrace = gEngfuncs.PM_TraceLine( vecEye, vecTraceEnd, PM_TRACELINE_PHYSENTSONLY, 2, iIgnoreEnt );
 				if ( !pTrace || pTrace->ent <= 0 )
 					break;
-
 				if ( PM_GetPhysEntInfo( pTrace->ent ) == iLocalIdx )
 				{
 					iIgnoreEnt = pTrace->ent;
@@ -1068,7 +1154,6 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 		// Camara cinematografica: empieza de frente/lateral al cuerpo y se aleja girando despacio
 		float t = pparams->time - s_flDeathStart;
 		if( t < 0.0f ) t = 0.0f;
-
 		float blend = Q_min( t / 0.8f, 1.0f );
 		blend = blend * blend * ( 3.0f - 2.0f * blend );	// smoothstep
 
@@ -1086,7 +1171,6 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 		camAngles[ROLL]  = 0.0f;
 
 		V_GetChaseOrigin( camAngles, focus, flDist * ( 0.4f + 0.6f * blend ), pparams->vieworg );
-
 		VectorCopy( camAngles, pparams->viewangles );
 		gEngfuncs.V_ApplyShake( pparams->vieworg, pparams->viewangles, 1.0f );
 		VectorCopy( pparams->viewangles, angles );
@@ -1094,13 +1178,7 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 	}
 	else if( bRespawnCam )
 	{
-		// Fases segun duracion: 3.00s (punto de control tras morir) o 5.00s (cargar mapa)
 		bool bShortCam = ( g_flRespawnCamDuration <= 3.5f );
-		float t1 = bShortCam ? 0.85f : 1.50f;
-		float t2 = bShortCam ? 1.20f : 1.95f;
-		float t3 = bShortCam ? 2.10f : 3.50f;
-		float t4 = bShortCam ? 3.00f : 5.00f;
-
 		float t = flRespawnElapsed;
 		if ( t < 0.0f ) t = 0.0f;
 
@@ -1118,64 +1196,126 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 		vec3_t focus;
 		float flDist = 64.0f;
 
-		if ( t < t1 )
+		if ( bShortCam )
 		{
-			// 1. Mirando al personaje en tercera persona desde frente-lateral
-			VectorCopy( chestFocus, focus );
-			camAngles[PITCH] = 10.0f;
-			camAngles[YAW]   = baseYaw + 145.0f;
-			camAngles[ROLL]  = 0.0f;
-			flDist = 72.0f;
-		}
-		else if ( t < t2 )
-		{
-			// 2. Giro rapido hacia la espalda con sonido en misc
-			if ( !g_bRespawnTurnPlayed )
+			// 3.00s: punto de control tras morir (intacta)
+			float t1 = 0.85f;
+			float t2 = 1.20f;
+			float t3 = 2.10f;
+			float t4 = 3.00f;
+
+			if ( t < t1 )
 			{
-				g_bRespawnTurnPlayed = true;
-				gEngfuncs.pfnPlaySoundByName( "misc/respawn_turn.wav", 1.0f );
+				VectorCopy( chestFocus, focus );
+				camAngles[PITCH] = 10.0f;
+				camAngles[YAW]   = baseYaw + 145.0f;
+				camAngles[ROLL]  = 0.0f;
+				flDist = 72.0f;
 			}
-
-			float u = ( t - t1 ) / ( t2 - t1 );
-			u = u * u * ( 3.0f - 2.0f * u );
-
-			VectorCopy( chestFocus, focus );
-			camAngles[PITCH] = 10.0f;
-			camAngles[YAW]   = baseYaw + 145.0f * ( 1.0f - u );
-			camAngles[ROLL]  = 0.0f;
-			flDist = 72.0f - 10.0f * u;
-		}
-		else if ( t < t3 )
-		{
-			// 3. Mirando la espalda del jugador
-			VectorCopy( chestFocus, focus );
-			camAngles[PITCH] = 10.0f;
-			camAngles[YAW]   = baseYaw;
-			camAngles[ROLL]  = 0.0f;
-			flDist = 62.0f;
+			else if ( t < t2 )
+			{
+				if ( !g_bRespawnTurnPlayed )
+				{
+					g_bRespawnTurnPlayed = true;
+					gEngfuncs.pfnPlaySoundByName( "misc/respawn_turn.wav", 1.0f );
+				}
+				float u = ( t - t1 ) / ( t2 - t1 );
+				u = u * u * ( 3.0f - 2.0f * u );
+				VectorCopy( chestFocus, focus );
+				camAngles[PITCH] = 10.0f;
+				camAngles[YAW]   = baseYaw + 145.0f * ( 1.0f - u );
+				camAngles[ROLL]  = 0.0f;
+				flDist = 72.0f - 10.0f * u;
+			}
+			else if ( t < t3 )
+			{
+				VectorCopy( chestFocus, focus );
+				camAngles[PITCH] = 10.0f;
+				camAngles[YAW]   = baseYaw;
+				camAngles[ROLL]  = 0.0f;
+				flDist = 62.0f;
+			}
+			else
+			{
+				if ( !g_bRespawnZoomPlayed )
+				{
+					g_bRespawnZoomPlayed = true;
+					gEngfuncs.pfnPlaySoundByName( "misc/respawn_zoom.wav", 1.0f );
+				}
+				float u = ( t - t3 ) / ( t4 - t3 );
+				if ( u < 0.0f ) u = 0.0f;
+				if ( u > 1.0f ) u = 1.0f;
+				float z = u * ( 1.6f - 0.6f * u );
+				focus[0] = chestFocus[0] + ( headFocus[0] - chestFocus[0] ) * z;
+				focus[1] = chestFocus[1] + ( headFocus[1] - chestFocus[1] ) * z;
+				focus[2] = chestFocus[2] + ( headFocus[2] - chestFocus[2] ) * z;
+				camAngles[PITCH] = 10.0f + ( basePitch - 10.0f ) * z;
+				camAngles[YAW]   = baseYaw;
+				camAngles[ROLL]  = 0.0f;
+				flDist = 62.0f * ( 1.0f - z );
+			}
 		}
 		else
 		{
-			// 4. Zoom normal/rapidito hacia la cabeza con sonido en misc -> 1ra persona
-			if ( !g_bRespawnZoomPlayed )
+			// 5.00s: entrada a mapa estilo GTA V (arriba -> baja a espalda -> zoom a cabeza)
+			float t1 = 1.40f;
+			float t2 = 2.60f;
+			float t3 = 3.80f;
+			float t4 = 5.00f;
+
+			if ( t < t1 )
 			{
-				g_bRespawnZoomPlayed = true;
-				gEngfuncs.pfnPlaySoundByName( "misc/respawn_zoom.wav", 1.0f );
+				float u = t / t1;
+				u = u * u * ( 3.0f - 2.0f * u );
+				VectorCopy( chestFocus, focus );
+				focus[2] += 18.0f * ( 1.0f - u );
+				camAngles[PITCH] = 82.0f - 24.0f * u;
+				camAngles[YAW]   = baseYaw + 35.0f * ( 1.0f - u );
+				camAngles[ROLL]  = 0.0f;
+				flDist = 240.0f - 80.0f * u;
 			}
-
-			float u = ( t - t3 ) / ( t4 - t3 );
-			if ( u < 0.0f ) u = 0.0f;
-			if ( u > 1.0f ) u = 1.0f;
-			float z = u * ( 1.6f - 0.6f * u );
-
-			focus[0] = chestFocus[0] + ( headFocus[0] - chestFocus[0] ) * z;
-			focus[1] = chestFocus[1] + ( headFocus[1] - chestFocus[1] ) * z;
-			focus[2] = chestFocus[2] + ( headFocus[2] - chestFocus[2] ) * z;
-
-			camAngles[PITCH] = 10.0f + ( basePitch - 10.0f ) * z;
-			camAngles[YAW]   = baseYaw;
-			camAngles[ROLL]  = 0.0f;
-			flDist = 62.0f * ( 1.0f - z );
+			else if ( t < t2 )
+			{
+				if ( !g_bRespawnTurnPlayed )
+				{
+					g_bRespawnTurnPlayed = true;
+					gEngfuncs.pfnPlaySoundByName( "misc/respawn_turn.wav", 1.0f );
+				}
+				float u = ( t - t1 ) / ( t2 - t1 );
+				u = u * u * ( 3.0f - 2.0f * u );
+				VectorCopy( chestFocus, focus );
+				camAngles[PITCH] = 58.0f + ( 10.0f - 58.0f ) * u;
+				camAngles[YAW]   = baseYaw;
+				camAngles[ROLL]  = 0.0f;
+				flDist = 160.0f + ( 62.0f - 160.0f ) * u;
+			}
+			else if ( t < t3 )
+			{
+				VectorCopy( chestFocus, focus );
+				camAngles[PITCH] = 10.0f;
+				camAngles[YAW]   = baseYaw;
+				camAngles[ROLL]  = 0.0f;
+				flDist = 62.0f;
+			}
+			else
+			{
+				if ( !g_bRespawnZoomPlayed )
+				{
+					g_bRespawnZoomPlayed = true;
+					gEngfuncs.pfnPlaySoundByName( "misc/respawn_zoom.wav", 1.0f );
+				}
+				float u = ( t - t3 ) / ( t4 - t3 );
+				if ( u < 0.0f ) u = 0.0f;
+				if ( u > 1.0f ) u = 1.0f;
+				float z = u * ( 1.6f - 0.6f * u );
+				focus[0] = chestFocus[0] + ( headFocus[0] - chestFocus[0] ) * z;
+				focus[1] = chestFocus[1] + ( headFocus[1] - chestFocus[1] ) * z;
+				focus[2] = chestFocus[2] + ( headFocus[2] - chestFocus[2] ) * z;
+				camAngles[PITCH] = 10.0f + ( basePitch - 10.0f ) * z;
+				camAngles[YAW]   = baseYaw;
+				camAngles[ROLL]  = 0.0f;
+				flDist = 62.0f * ( 1.0f - z );
+			}
 		}
 
 		if ( flDist > 1.0f )
@@ -1190,6 +1330,20 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 		VectorCopy( camAngles, pparams->viewangles );
 		VectorCopy( camAngles, angles );
 		AngleVectors( camAngles, pparams->forward, pparams->right, pparams->up );
+	}
+	else if ( bDrownCam )
+	{
+		// Animacion final de ahogamiento: primera persona mirando lentamente hacia arriba
+		float d = ( pparams->time - s_flDrownTiltStart ) / 1.40f;
+		if ( d < 0.0f ) d = 0.0f;
+		if ( d > 1.0f ) d = 1.0f;
+		d = d * d * ( 3.0f - 2.0f * d );
+
+		pparams->viewangles[PITCH] = pparams->viewangles[PITCH] + ( -68.0f - pparams->viewangles[PITCH] ) * d;
+		pparams->viewangles[ROLL]  = 0.0f;
+
+		VectorCopy( pparams->viewangles, angles );
+		AngleVectors( angles, pparams->forward, pparams->right, pparams->up );
 	}
 
 	if( pparams->health <= 0 )
@@ -1265,8 +1419,8 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 
 	static float flBobBlend = 0.0f;
 	float flWalkSpeed = pparams->simvel.Length2D();
-	float flTargetBlend = ( pparams->onground != -1 && flWalkSpeed > 20.0f ) ? Q_min( flWalkSpeed / 320.0f, 1.15f ) : 0.0f;
-	
+	float flTargetBlend = ( pparams->onground != -1 && flWalkSpeed > 20.0f ) ? Q_min( flWalkSpeed / 320.0f, 1.15f ) : 0.0f;	
+
 	// Suaviza el inicio y fin del paso para que no corte de golpe al detenerse
 	flBobBlend += ( flTargetBlend - flBobBlend ) * Q_min( pparams->frametime * 9.0f, 1.0f );
 
@@ -1293,7 +1447,6 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 			flCycle = M_PI_F * flCycle / flBobUp;
 		else
 			flCycle = M_PI_F + M_PI_F * ( flCycle - flBobUp ) / ( 1.0f - flBobUp );
-
 		float flVertBob = flBobAmp * 0.3f + flBobAmp * 0.7f * sin( flCycle );
 		flVertBob = Q_min( Q_max( flVertBob, -7.0f ), 4.0f );
 
@@ -1304,7 +1457,6 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 			flCycle = M_PI_F * flCycle / flBobUp;
 		else
 			flCycle = M_PI_F + M_PI_F * ( flCycle - flBobUp ) / ( 1.0f - flBobUp );
-
 		float flLatBob = flBobAmp * 0.3f + flBobAmp * 0.7f * sin( flCycle );
 		flLatBob = Q_min( Q_max( flLatBob, -7.0f ), 4.0f );
 
@@ -1315,13 +1467,12 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 		// AddViewmodelBob de HL2
 		VectorMA( view->origin, flVertBob * 0.1f, pparams->forward, view->origin );
 		view->origin[2] += flVertBob * 0.1f;
-
 		view->angles[ROLL]  += flVertBob * 0.5f;
 		view->angles[PITCH] += flVertBob * 0.4f;   // (el pitch del arma va invertido en GoldSrc)
 		view->angles[YAW]   -= flLatBob * 0.3f;
-
 		VectorMA( view->origin, flLatBob * 0.8f, pparams->right, view->origin );
 	}
+
 	// === DESPLAZAMIENTO VISUAL DE IRON SIGHT AL CENTRO ===
 	if ( g_flAimBlend > 0.001f )
 	{
@@ -1337,6 +1488,13 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 		view->angles[YAW]   += vecAimAngles[YAW] * g_flAimBlend;
 		view->angles[ROLL]  += vecAimAngles[ROLL] * g_flAimBlend;
 	}
+
+	// Ocultar el arma durante la animacion final de ahogamiento
+	if ( bDrownCam && view )
+	{
+		view->model = NULL;
+	}
+
 	VectorAdd( pparams->viewangles, pparams->punchangle, pparams->viewangles );
 	VectorAdd( pparams->viewangles, (float *)&g_ev_punchangle, pparams->viewangles );
 
@@ -1348,7 +1506,6 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 		float steptime;
 
 		steptime = pparams->time - lasttime;
-
 		if( steptime < 0 )
 			steptime = 0;
 
@@ -1365,6 +1522,7 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 		oldz = pparams->simorg[2];
 	}
 #endif
+
 	{
 		static float lastorg[3];
 		vec3_t delta;
@@ -1431,19 +1589,18 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 	v_angles = pparams->viewangles;
 	v_client_aimangles = pparams->cl_viewangles;
 	v_lastAngles = pparams->viewangles;
-	if( CL_IsThirdPerson() )
+
+	if( CL_IsThirdPerson() && !bDrownCam )
 	{
 		VectorCopy( camAngles, pparams->viewangles );
 	}
 
 	{
 		float pitch = ( bDeathCam || bRespawnCam ) ? 0.0f : pparams->viewangles[0];
-
 		if( pitch > 180.0f )
 			pitch -= 360.0f;
 		else if( pitch < -180.0f )
 			pitch += 360.0f;
-
 		pitch /= -3.0f;
 
 		ent->angles[0] = pitch;
@@ -1460,7 +1617,6 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 		{
 			VectorCopy( viewentity->origin, pparams->vieworg );
 			VectorCopy( viewentity->angles, pparams->viewangles );
-
 			v_angles = pparams->viewangles;
 		}
 	}
@@ -1516,10 +1672,11 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 	lasttime = pparams->time;
 	v_origin = pparams->vieworg;
 }
+
 void V_SmoothInterpolateAngles( float * startAngle, float * endAngle, float * finalAngle, float degreesPerSec )
 {
 	float absd, frac, d, threshhold;
-
+	
 	NormalizeAngles( startAngle );
 	NormalizeAngles( endAngle );
 
@@ -1581,26 +1738,23 @@ void V_GetChaseOrigin( float * angles, float * origin, float distance, float * r
 	int maxLoops = 8;
 
 	int ignoreent = -1;
-
+	
 	cl_entity_t *ent = NULL;
-
+	
 	AngleVectors( angles, forward, NULL, NULL );
-
 	VectorScale( forward, -1, forward );
 
 	VectorCopy( origin, vecStart );
-
 	VectorMA( vecStart, distance , forward, vecEnd );
 
 	while( maxLoops > 0 )
 	{
 		trace = gEngfuncs.PM_TraceLine( vecStart, vecEnd, PM_TRACELINE_PHYSENTSONLY, 2, ignoreent );
 
-		if( trace->ent <= 0)
+		if( trace->ent <= 0 )
 			break;
 
 		ent = gEngfuncs.GetEntityByIndex( PM_GetPhysEntInfo( trace->ent ) );
-
 		if( ent == NULL )
 			break;
 
@@ -1616,11 +1770,10 @@ void V_GetChaseOrigin( float * angles, float * origin, float distance, float * r
 			ignoreent = trace->ent;
 			VectorCopy( trace->endpos, vecStart );
 		}
-
 		maxLoops--;
 	}
-	assert( trace );
 
+	assert( trace );
 	VectorMA( trace->endpos, 4, trace->plane.normal, returnvec );
 
 	v_lastDistance = Distance( trace->endpos, origin );
@@ -1629,13 +1782,12 @@ void V_GetChaseOrigin( float * angles, float * origin, float distance, float * r
 void V_GetSingleTargetCam( cl_entity_t * ent1, float * angle, float * origin )
 {
 	float newAngle[3]; float newOrigin[3];
-
+	
 	int flags = gHUD.m_Spectator.m_iObserverFlags;
 
 	qboolean deadPlayer = ent1->player && ( ent1->curstate.solid == SOLID_NOT );
-
+	
 	float dfactor = ( flags & DRC_FLAG_DRAMATIC ) ? -1.0f : 1.0f;
-
 	float distance = 112.0f + ( 16.0f * dfactor );
 
 	if( flags & DRC_FLAG_FINAL )
@@ -1690,6 +1842,7 @@ float MaxAngleBetweenAngles( float *a1, float *a2 )
 	for( int i = 0; i < 3; i++ )
 	{
 		d = a2[i] - a1[i];
+
 		if( d > 180.0f )
 		{
 			d -= 360.0f;
@@ -1700,7 +1853,6 @@ float MaxAngleBetweenAngles( float *a1, float *a2 )
 		}
 
 		d = fabs( d );
-
 		if( d > maxd )
 			maxd = d;
 	}
@@ -1711,11 +1863,10 @@ float MaxAngleBetweenAngles( float *a1, float *a2 )
 void V_GetDoubleTargetsCam( cl_entity_t *ent1, cl_entity_t *ent2, float *angle, float *origin )
 {
 	float newAngle[3], newOrigin[3], tempVec[3];
-
+	
 	int flags = gHUD.m_Spectator.m_iObserverFlags;
 
 	float dfactor = ( flags & DRC_FLAG_DRAMATIC ) ? -1.0f : 1.0f;
-
 	float distance = 112.0f + ( 16.0f * dfactor );
 
 	if( flags & DRC_FLAG_FINAL )
@@ -1734,7 +1885,6 @@ void V_GetDoubleTargetsCam( cl_entity_t *ent1, cl_entity_t *ent2, float *angle, 
 		newOrigin[2] += 8.0f;
 
 	VectorSubtract( ent2->origin, ent1->origin, newAngle );
-
 	VectorAngles( newAngle, newAngle );
 	newAngle[0] = -newAngle[0];
 
@@ -1797,17 +1947,15 @@ void V_GetDirectedChasePosition(cl_entity_t *ent1, cl_entity_t *ent2,float *angl
 	else
 	{
 		float newOrigin[3];
-
 		int flags = gHUD.m_Spectator.m_iObserverFlags;
 
 		float dfactor = ( flags & DRC_FLAG_DRAMATIC ) ? -1.0f : 1.0f;
-
 		float distance = 112.0f + ( 16.0f * dfactor );
 
 		if( flags & DRC_FLAG_FINAL )
 			distance *= 2.0f;	
 
-		v_lastDistance+= v_frametime * 32.0f;
+		v_lastDistance += v_frametime * 32.0f;
 
 		if( distance > v_lastDistance )
 			distance = v_lastDistance;
@@ -1832,8 +1980,8 @@ void V_GetChasePos( int target, float *cl_angles, float *origin, float *angles )
 	if( target ) 
 	{
 		ent = gEngfuncs.GetEntityByIndex( target );
-	}
-	
+	}	
+
 	if( !ent )
 	{
 		VectorCopy( vJumpAngles, angles );
@@ -1854,14 +2002,13 @@ void V_GetChasePos( int target, float *cl_angles, float *origin, float *angles )
 	{
 		if( cl_angles == NULL )
 		{
-			VectorCopy( ent->angles, angles);
+			VectorCopy( ent->angles, angles );
 			angles[0] *= -1.0f;
 		}
 		else
 			VectorCopy( cl_angles, angles );
 
 		VectorCopy( ent->origin, origin );
-
 		origin[2] += 28.0f;
 
 		V_GetChaseOrigin( angles, origin, cl_chasedist->value, origin );
@@ -1882,16 +2029,14 @@ void V_GetInEyePos( int target, float *origin, float *angles )
 		VectorCopy ( vJumpAngles, angles );
 		VectorCopy ( vJumpOrigin, origin );
 		return;
-	};
+	}
 
 	cl_entity_t *ent = gEngfuncs.GetEntityByIndex( target );
-
 	if( !ent )
 		return;
 
 	VectorCopy( ent->origin, origin );
 	VectorCopy( ent->angles, angles );
-
 	angles[PITCH] *= -3.0f;
 
 	if( ent->curstate.solid == SOLID_NOT )
@@ -1919,7 +2064,6 @@ void V_GetMapFreePosition( float *cl_angles, float *origin, float *angles )
 	zScaledTarget[2] = gHUD.m_Spectator.m_mapOrigin[2] * ( ( 90.0f - angles[0] ) / 90.0f );
 
 	AngleVectors( angles, forward, NULL, NULL );
-
 	VectorNormalize( forward );
 
 	VectorMA( zScaledTarget, -( 4096.0f / gHUD.m_Spectator.m_mapZoom ), forward, origin );
@@ -1956,7 +2100,6 @@ void V_GetMapChasePosition( int target, float *cl_angles, float *origin, float *
 	angles[2] = 0.0f;
 
 	AngleVectors( angles, forward, NULL, NULL );
-
 	VectorNormalize( forward );
 
 	VectorMA( origin, -1536.0f, forward, origin ); 
@@ -1999,7 +2142,6 @@ int V_FindViewModelByWeaponModel( int weaponindex )
 			}
 			i++;
 		}
-
 		return 0;
 	}
 	else
@@ -2009,7 +2151,6 @@ int V_FindViewModelByWeaponModel( int weaponindex )
 void V_CalcSpectatorRefdef( struct ref_params_s * pparams )
 {
 	static vec3_t velocity( 0.0f, 0.0f, 0.0f );
-
 	static int lastWeaponModelIndex = 0;
 	static int lastViewModelIndex = 0;
 
@@ -2018,7 +2159,6 @@ void V_CalcSpectatorRefdef( struct ref_params_s * pparams )
 	pparams->onlyClientDraw = false;
 
 	VectorCopy( pparams->simorg, v_sim_org );
-
 	VectorCopy( pparams->cl_viewangles, v_cl_angles );
 	VectorCopy( pparams->viewangles, v_angles );
 	VectorCopy( pparams->vieworg, v_origin );
@@ -2043,7 +2183,6 @@ void V_CalcSpectatorRefdef( struct ref_params_s * pparams )
 		if( gEngfuncs.IsSpectateOnly() )
 		{
 			V_GetInEyePos( g_iUser2, pparams->simorg, pparams->cl_viewangles );
-
 			pparams->health = 1;
 
 			cl_entity_t *gunModel = gEngfuncs.GetViewModel();
@@ -2130,7 +2269,7 @@ void V_CalcSpectatorRefdef( struct ref_params_s * pparams )
 		{
 			case INSET_CHASE_FREE:
 				V_GetChasePos( g_iUser2, v_cl_angles, v_origin, v_angles );
-				break;	
+				break;
 			case INSET_IN_EYE:
 				V_CalcNormalRefdef( pparams );
 				break;
@@ -2176,7 +2315,7 @@ void DLLEXPORT V_CalcRefdef( struct ref_params_s *pparams )
 void V_DropPunchAngle( float frametime, float *ev_punchangle )
 {
 	float len;
-
+	
 	len = VectorNormalize( ev_punchangle );
 	len -= ( 10.0f + len * 0.5f ) * (float)frametime;
 	len = Q_max( len, 0.0f );
@@ -2205,16 +2344,17 @@ void V_Init( void )
 	cl_bobcycle = gEngfuncs.pfnRegisterVariable( "cl_bobcycle","0.8", 0 );
 	cl_bob = gEngfuncs.pfnRegisterVariable( "cl_bob","0.01", FCVAR_ARCHIVE );
 	cl_bobup = gEngfuncs.pfnRegisterVariable( "cl_bobup","0.5", 0 );
+
 	cl_waterdist = gEngfuncs.pfnRegisterVariable( "cl_waterdist","4", 0 );
 	cl_chasedist = gEngfuncs.pfnRegisterVariable( "cl_chasedist","112", 0 );
 
 	// Registro de comandos personalizados con FCVAR_ARCHIVE (se guardan solos en config.cfg)
-	cl_weapon_lag     = gEngfuncs.pfnRegisterVariable( "cl_weapon_lag", "1.0", FCVAR_ARCHIVE );
+	cl_weapon_lag       = gEngfuncs.pfnRegisterVariable( "cl_weapon_lag", "1.0", FCVAR_ARCHIVE );
 	cl_weapon_lag_pitch = gEngfuncs.pfnRegisterVariable( "cl_weapon_lag_pitch", "0.5", FCVAR_ARCHIVE );
-	cl_weapon_strafe  = gEngfuncs.pfnRegisterVariable( "cl_weapon_strafe", "1.0", FCVAR_ARCHIVE );
-	cl_weapon_jump    = gEngfuncs.pfnRegisterVariable( "cl_weapon_jump", "1.0", FCVAR_ARCHIVE );
-	cl_weapon_walkbob = gEngfuncs.pfnRegisterVariable( "cl_weapon_walkbob", "1.0", FCVAR_ARCHIVE );
-	cl_cam_tilt       = gEngfuncs.pfnRegisterVariable( "cl_cam_tilt", "1.0", FCVAR_ARCHIVE );
+	cl_weapon_strafe    = gEngfuncs.pfnRegisterVariable( "cl_weapon_strafe", "1.0", FCVAR_ARCHIVE );
+	cl_weapon_jump      = gEngfuncs.pfnRegisterVariable( "cl_weapon_jump", "1.0", FCVAR_ARCHIVE );
+	cl_weapon_walkbob   = gEngfuncs.pfnRegisterVariable( "cl_weapon_walkbob", "1.0", FCVAR_ARCHIVE );
+	cl_cam_tilt         = gEngfuncs.pfnRegisterVariable( "cl_cam_tilt", "1.0", FCVAR_ARCHIVE );
 
 	// Registro de variables y comandos de apuntado (Iron Sight) y sprint
 	cl_ironsight_fov   = gEngfuncs.pfnRegisterVariable( "cl_ironsight_fov", "85", FCVAR_ARCHIVE );
@@ -2237,10 +2377,16 @@ void V_Init( void )
 	cl_deathcam_speed  = gEngfuncs.pfnRegisterVariable( "cl_deathcam_speed", "12", FCVAR_ARCHIVE );
 	cl_deathcam_side   = gEngfuncs.pfnRegisterVariable( "cl_deathcam_side", "140", FCVAR_ARCHIVE );
 
+	// Giro rapido 180° estilo CS:GO / PS3
+	cl_spin180_time    = gEngfuncs.pfnRegisterVariable( "cl_spin180_time", "0.18", FCVAR_ARCHIVE );
+
 	gEngfuncs.pfnAddCommand( "_mira_toggle", Cmd_MiraToggle );
 	gEngfuncs.pfnAddCommand( "_sprint_on", Cmd_SprintStart );
 	gEngfuncs.pfnAddCommand( "_sprint_off", Cmd_SprintStop );
 	gEngfuncs.pfnAddCommand( "_respawncam", Cmd_RespawnCam );
 	gEngfuncs.pfnAddCommand( "_contra_cancel_aim", Cmd_ContraCancelAim );
 	gEngfuncs.pfnAddCommand( "_tp_shoulder_swap", Cmd_TPShoulderSwap );
+	gEngfuncs.pfnAddCommand( "spin180", Cmd_Spin180 );
+	gEngfuncs.pfnAddCommand( "+spin180", Cmd_Spin180 );
+	gEngfuncs.pfnAddCommand( "-spin180", Cmd_Spin180Up );
 }
