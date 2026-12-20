@@ -402,45 +402,302 @@ void Player_DoCounterAttack( CBasePlayer *pPlayer )
 	g_flContraEndTime[slot] = gpGlobals->time + flDur;
 	pPlayer->m_flNextAttack = UTIL_WeaponTimeBase() + flDur;
 }
-if( !g_pGameRules->FPlayerCanTakeDamage( this, pAttacker ) )
+// ---------------------------------------------------------------------------
+// Inmortalidad al reaparecer (10s), Escudo (+escudo 5s / recarga 60s) y Ahogamiento
+// ---------------------------------------------------------------------------
+#define IMMORTAL_DURATION		10.0f
+#define SHIELD_DURATION			5.0f
+#define SHIELD_COOLDOWN			60.0f
+#define DROWN_BLUR_WARN_TIME	18.78f
+#define DROWN_ANIM_START_TIME	19.60f
+#define DROWN_DEATH_TIME		21.00f
+
+static BOOL  g_bImmortalPending[33];
+static float g_flImmortalEndTime[33];
+static int   g_iImmortalLastSec[33];
+static BOOL  g_bImmortalFlash[33];
+static float g_flImmortalFlashNext[33];
+
+static float g_flShieldEndTime[33];
+static float g_flShieldCooldownEnd[33];
+static BOOL  g_bShieldBtnShown[33];
+static int   g_iShieldLastSec[33];
+
+static BOOL  g_bDrownSoundPlaying[33];
+static float g_flDrownStartTime[33];
+static BOOL  g_bDrownWarnBlurSent[33];
+static BOOL  g_bDrownAnimActive[33];
+static float g_flDrownAnimStart[33];
+static float g_flDrownNextPain[33];
+static BOOL  g_bDiedDrowned[33];
+
+static void Player_ShowTopHud( CBasePlayer *pPlayer, int iChannel, float flY, const char *pszText, float flHold, int r, int g, int b )
+{
+	if( !pPlayer || !pszText )
+		return;
+
+	hudtextparms_t textparms;
+	memset( &textparms, 0, sizeof( textparms ) );
+	textparms.x = -1.0f;
+	textparms.y = flY;
+	textparms.effect = 0;
+	textparms.r1 = r; textparms.g1 = g; textparms.b1 = b; textparms.a1 = 255;
+	textparms.r2 = 255; textparms.g2 = 255; textparms.b2 = 255; textparms.a2 = 255;
+	textparms.fadeinTime = 0.02f;
+	textparms.fadeoutTime = 0.15f;
+	textparms.holdTime = flHold;
+	textparms.fxTime = 0.1f;
+	textparms.channel = iChannel;
+	UTIL_HudMessage( pPlayer, textparms, pszText );
+}
+
+static void StopDrownSequence( CBasePlayer *pPlayer, BOOL bResetBlur )
+{
+	if( !pPlayer )
+		return;
+
+	int slot = PendingSwitchSlot( pPlayer );
+	if( g_bDrownSoundPlaying[slot] )
 	{
-		// Refuse the damage
-		return 0;
+		STOP_SOUND( ENT( pPlayer->pev ), CHAN_STREAM, "player/gordon/sonic_drown.wav" );
+		g_bDrownSoundPlaying[slot] = FALSE;
+	}
+	if( g_bDrownAnimActive[slot] )
+	{
+		CLIENT_COMMAND( pPlayer->edict(), "_drown_anim_stop\n" );
+		g_bDrownAnimActive[slot] = FALSE;
+	}
+	if( bResetBlur && ( g_bDrownWarnBlurSent[slot] || g_bDrownAnimActive[slot] ) )
+	{
+		CLIENT_COMMAND( pPlayer->edict(), "cl_hloe_screen_blur 0\n" );
+	}
+	g_bDrownWarnBlurSent[slot] = FALSE;
+	g_flDrownStartTime[slot] = 0.0f;
+	g_flDrownAnimStart[slot] = 0.0f;
+	g_flDrownNextPain[slot] = 0.0f;
+}
+
+static void StartDrownDeathAnim( CBasePlayer *pPlayer )
+{
+	if( !pPlayer )
+		return;
+
+	int slot = PendingSwitchSlot( pPlayer );
+	if( g_bDrownAnimActive[slot] )
+		return;
+
+	g_bDrownAnimActive[slot] = TRUE;
+	g_flDrownAnimStart[slot] = gpGlobals->time;
+	CLIENT_COMMAND( pPlayer->edict(), "_drown_anim_start\n" );
+	CLIENT_COMMAND( pPlayer->edict(), "cl_hloe_screen_blur 8\n" );
+	UTIL_ScreenFade( pPlayer, Vector( 0, 0, 0 ), 1.40f, 5.0f, 255, FFADE_OUT | FFADE_STAYOUT );
+}
+
+static void StartImmortalCountdown( CBasePlayer *pPlayer )
+{
+	if( !pPlayer || !pPlayer->IsAlive() )
+		return;
+
+	int slot = PendingSwitchSlot( pPlayer );
+	g_bImmortalPending[slot] = FALSE;
+	g_flImmortalEndTime[slot] = gpGlobals->time + IMMORTAL_DURATION;
+	g_iImmortalLastSec[slot] = 0;
+	g_bImmortalFlash[slot] = FALSE;
+	g_flImmortalFlashNext[slot] = gpGlobals->time;
+}
+
+void Player_ActivateShield( CBasePlayer *pPlayer )
+{
+	if( !pPlayer || !pPlayer->IsAlive() )
+		return;
+
+	int slot = PendingSwitchSlot( pPlayer );
+	if( gpGlobals->time < g_flShieldCooldownEnd[slot] )
+		return;
+
+	g_flShieldEndTime[slot] = gpGlobals->time + SHIELD_DURATION;
+	g_flShieldCooldownEnd[slot] = gpGlobals->time + SHIELD_COOLDOWN;
+	g_iShieldLastSec[slot] = 0;
+
+	if( g_bShieldBtnShown[slot] )
+	{
+		CLIENT_COMMAND( pPlayer->edict(), "_shield_btn_hide\n" );
+		g_bShieldBtnShown[slot] = FALSE;
+	}
+}
+
+void Player_OnRespawnCamDone( CBasePlayer *pPlayer )
+{
+	if( !pPlayer || !pPlayer->IsAlive() )
+		return;
+
+	int slot = PendingSwitchSlot( pPlayer );
+	g_flRespawnUnfreezeTime[slot] = 0.0f;
+	pPlayer->EnableControl( TRUE );
+	pPlayer->m_flNextAttack = UTIL_WeaponTimeBase();
+
+	if( g_bImmortalPending[slot] )
+		StartImmortalCountdown( pPlayer );
+}
+
+void Player_OnCheckpointRespawn( CBasePlayer *pPlayer )
+{
+	if( !pPlayer || !pPlayer->IsAlive() )
+		return;
+
+	int slot = PendingSwitchSlot( pPlayer );
+	if( g_flRespawnUnfreezeTime[slot] > gpGlobals->time + 3.00f )
+		return;
+
+	g_flRespawnUnfreezeTime[slot] = gpGlobals->time + 3.00f;
+	g_bImmortalPending[slot] = TRUE;
+	pPlayer->EnableControl( FALSE );
+	pPlayer->m_flNextAttack = UTIL_WeaponTimeBase() + 3.00f;
+}
+
+static void ResetSprintAndRegen( CBasePlayer *pPlayer )
+{
+	if( !pPlayer )
+		return;
+
+	int slot = PendingSwitchSlot( pPlayer );
+	g_bPlayerSprinting[slot] = FALSE;
+	g_bPlayerRegening[slot] = FALSE;
+	g_flSprintArmorCarry[slot] = 0.0f;
+	g_flSprintLastTick[slot] = gpGlobals->time;
+	g_flPlayerLastDamage[slot] = 0.0f;
+	g_flPlayerNextRegen[slot] = 0.0f;
+	g_flPlayerNextBreathe[slot] = 0.0f;
+	g_bPlayerWasLowHP[slot] = FALSE;
+	STOP_SOUND( ENT( pPlayer->pev ), CHAN_STATIC, "player/breathe1.wav" );
+	pPlayer->pev->maxspeed = 0.0f;
+	g_flRespawnUnfreezeTime[slot] = 0.0f;
+	g_bImmortalPending[slot] = FALSE;
+	g_flImmortalEndTime[slot] = 0.0f;
+	g_iImmortalLastSec[slot] = 0;
+	g_flShieldEndTime[slot] = 0.0f;
+	g_iShieldLastSec[slot] = 0;
+	g_bDiedDrowned[slot] = FALSE;
+	StopDrownSequence( pPlayer, TRUE );
+	pPlayer->EnableControl( TRUE );
+	ResetCounterAttack( pPlayer );
+}
+
+static void UpdateSprintAndRegen( CBasePlayer *pPlayer )
+{
+	if( !pPlayer || !pPlayer->IsAlive() )
+		return;
+
+	int slot = PendingSwitchSlot( pPlayer );
+	float flNow = gpGlobals->time;
+	float flDt = flNow - g_flSprintLastTick[slot];
+	g_flSprintLastTick[slot] = flNow;
+	if( flDt < 0.0f || flDt > 0.25f )
+		flDt = 0.0f;
+
+	if( g_flRespawnUnfreezeTime[slot] > 0.0f && flNow >= g_flRespawnUnfreezeTime[slot] )
+	{
+		g_flRespawnUnfreezeTime[slot] = 0.0f;
+		pPlayer->EnableControl( TRUE );
+		pPlayer->m_flNextAttack = UTIL_WeaponTimeBase();
+		if( g_bImmortalPending[slot] )
+			StartImmortalCountdown( pPlayer );
 	}
 
-	// Inmortalidad (respawn) y Escudo (+escudo) usan timers propios, sin tocar FL_GODMODE
+	// Contador Inmortalidad (canal 4, arriba y = 0.08)
+	if( g_flImmortalEndTime[slot] > 0.0f )
 	{
-		int iProtSlot = PendingSwitchSlot( this );
-		if( gpGlobals->time < g_flImmortalEndTime[iProtSlot] || gpGlobals->time < g_flShieldEndTime[iProtSlot] )
-			return 0;
-	}
-
-	// keep track of amount of damage last sustained
-	m_lastDamageAmount = (int)flDamage;
-
-	// Armor. 
-	if( !( pev->flags & FL_GODMODE ) && pev->armorvalue && !( bitsDamageType & ( DMG_FALL | DMG_DROWN ) ) )// armor doesn't protect against fall or drown damage!
-	{
-		float flNew = flDamage * flRatio;
-
-		float flArmor;
-
-		flArmor = ( flDamage - flNew ) * flBonus;
-
-		// Does this use more armor than we have?
-		if( flArmor >= pev->armorvalue )
+		float flRemain = g_flImmortalEndTime[slot] - flNow;
+		if( flRemain <= 0.0f )
 		{
-			flArmor = pev->armorvalue;
-			flArmor *= ( 1 / flBonus );
-			flNew = flDamage - flArmor;
-			pev->armorvalue = 0;
-			EMIT_SOUND( ENT(pev), CHAN_AUTO, "player/gordon/armor_empty.wav", 1.0f, ATTN_NONE );
+			g_flImmortalEndTime[slot] = 0.0f;
+			g_iImmortalLastSec[slot] = 0;
+			Player_ShowTopHud( pPlayer, 4, 0.08f, "Ve soldado", 2.0f, 120, 255, 120 );
 		}
 		else
-			pev->armorvalue -= flArmor;
+		{
+			int iSec = (int)ceil( flRemain );
+			if( iSec > 10 ) iSec = 10;
+			char szBuf[64];
+			snprintf( szBuf, sizeof( szBuf ), "Inmortalidad: %d", iSec );
 
-		flDamage = flNew;
+			if( iSec <= 3 )
+			{
+				if( flNow >= g_flImmortalFlashNext[slot] )
+				{
+					g_bImmortalFlash[slot] = !g_bImmortalFlash[slot];
+					g_flImmortalFlashNext[slot] = flNow + 0.20f;
+					if( g_bImmortalFlash[slot] )
+						Player_ShowTopHud( pPlayer, 4, 0.08f, szBuf, 0.30f, 255, 40, 40 );
+					else
+						Player_ShowTopHud( pPlayer, 4, 0.08f, szBuf, 0.30f, 255, 255, 255 );
+				}
+			}
+			else if( iSec != g_iImmortalLastSec[slot] )
+			{
+				g_iImmortalLastSec[slot] = iSec;
+				Player_ShowTopHud( pPlayer, 4, 0.08f, szBuf, 1.2f, 255, 255, 255 );
+			}
+		}
 	}
+
+	// Boton de Escudo cada 60s y contador Escudo: 5..0 (canal 2, y = 0.14)
+	if( !g_bShieldBtnShown[slot] && flNow >= g_flShieldCooldownEnd[slot] )
+	{
+		CLIENT_COMMAND( pPlayer->edict(), "_shield_btn_show\n" );
+		g_bShieldBtnShown[slot] = TRUE;
+	}
+
+	if( g_flShieldEndTime[slot] > 0.0f )
+	{
+		float flRemain = g_flShieldEndTime[slot] - flNow;
+		if( flRemain <= 0.0f )
+		{
+			g_flShieldEndTime[slot] = 0.0f;
+			g_iShieldLastSec[slot] = 0;
+		}
+		else
+		{
+			int iSec = (int)ceil( flRemain );
+			if( iSec > 5 ) iSec = 5;
+			if( iSec != g_iShieldLastSec[slot] )
+			{
+				g_iShieldLastSec[slot] = iSec;
+				char szBuf[64];
+				snprintf( szBuf, sizeof( szBuf ), "Escudo: %d", iSec );
+				Player_ShowTopHud( pPlayer, 2, 0.14f, szBuf, 1.2f, 80, 210, 255 );
+			}
+		}
+	}
+
+	UpdateCounterAttack( pPlayer );
+
+	// 1. Control de velocidad y gasto de bateria HEV al usar +supercorrer
+	if( g_bPlayerSprinting[slot] )
+	{
+		BOOL bHasSuit = ( pPlayer->pev->weapons & ( 1 << WEAPON_SUIT ) ) ? TRUE : FALSE;
+
+		if( bHasSuit && pPlayer->pev->armorvalue > 0.0f )
+		{
+			pPlayer->pev->maxspeed = SPRINT_SPEED_SUIT;
+
+			if( pPlayer->pev->velocity.Length2D() > 260.0f && flDt > 0.0f )
+			{
+				g_flSprintArmorCarry[slot] += SPRINT_ARMOR_DRAIN_RATE * flDt;
+				int iDrain = (int)g_flSprintArmorCarry[slot];
+				if( iDrain > 0 )
+				{
+					g_flSprintArmorCarry[slot] -= (float)iDrain;
+					pPlayer->pev->armorvalue -= (float)iDrain;
+					if( pPlayer->pev->armorvalue <= 0.0f )
+					{
+						pPlayer->pev->armorvalue = 0.0f;
+						g_flSprintArmorCarry[slot] = 0.0f;
+						EMIT_SOUND( ENT( pPlayer->pev ), CHAN_AUTO, "player/gordon/armor_empty.wav", 1.0f, ATTN_NONE );
+					}
+				}
+			}
+		}
 		else
 		{
 			// Sin bateria o sin traje: limitado a 300
@@ -1010,6 +1267,13 @@ int CBasePlayer::TakeDamage( entvars_t *pevInflictor, entvars_t *pevAttacker, fl
 		return 0;
 	}
 
+	// Inmortalidad (respawn) y Escudo (+escudo) usan timers propios, sin tocar FL_GODMODE
+	{
+		int iProtSlot = PendingSwitchSlot( this );
+		if( gpGlobals->time < g_flImmortalEndTime[iProtSlot] || gpGlobals->time < g_flShieldEndTime[iProtSlot] )
+			return 0;
+	}
+
 	// keep track of amount of damage last sustained
 	m_lastDamageAmount = (int)flDamage;
 
@@ -1023,13 +1287,13 @@ int CBasePlayer::TakeDamage( entvars_t *pevInflictor, entvars_t *pevAttacker, fl
 		flArmor = ( flDamage - flNew ) * flBonus;
 
 		// Does this use more armor than we have?
-		if( flArmor > pev->armorvalue )
+		if( flArmor >= pev->armorvalue )
 		{
 			flArmor = pev->armorvalue;
 			flArmor *= ( 1 / flBonus );
 			flNew = flDamage - flArmor;
 			pev->armorvalue = 0;
-			EMIT_SOUND( ENT(pev), CHAN_STATIC, "gordon/armor_empty.wav", 1, ATTN_NORM );
+			EMIT_SOUND( ENT(pev), CHAN_AUTO, "player/gordon/armor_empty.wav", 1.0f, ATTN_NONE );
 		}
 		else
 			pev->armorvalue -= flArmor;
