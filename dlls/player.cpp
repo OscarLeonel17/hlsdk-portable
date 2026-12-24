@@ -108,6 +108,8 @@ static BOOL  g_bPlayerRegening[33];
 static float g_flSprintArmorCarry[33];
 static float g_flPlayerNextBreathe[33];
 static BOOL  g_bPlayerWasLowHP[33];
+static float g_flPlayerNextHeartbeat[33];
+static BOOL  g_bPlayerHeartbeat[33];
 static float g_flSprintLastTick[33];
 static float g_flPlayerLastDamage[33];
 static float g_flPlayerNextRegen[33];
@@ -364,6 +366,9 @@ void Player_DoCounterAttack( CBasePlayer *pPlayer )
 	g_bContraBtnShown[slot] = FALSE;
 	g_flContraWindowEnd[slot] = 0.0f;
 	g_flContraCooldownEnd[slot] = gpGlobals->time + COUNTER_COOLDOWN_TIME;
+	g_bPlayerAiming[slot] = FALSE;
+	g_bPlayerSprinting[slot] = FALSE;
+	pPlayer->pev->maxspeed = 0.0f;
 	CLIENT_COMMAND( pPlayer->edict(), "_contra_btn_hide\n" );
 	CLIENT_COMMAND( pPlayer->edict(), "_contra_cancel_aim\n" );
 
@@ -555,11 +560,9 @@ void Player_ActivateShield( CBasePlayer *pPlayer )
 	g_flShieldCooldownEnd[slot] = gpGlobals->time + SHIELD_COOLDOWN;
 	g_iShieldLastSec[slot] = 0;
 
-	if( g_bShieldBtnShown[slot] )
-	{
-		CLIENT_COMMAND( pPlayer->edict(), "_shield_btn_hide\n" );
-		g_bShieldBtnShown[slot] = FALSE;
-	}
+	CLIENT_COMMAND( pPlayer->edict(), "_shield_btn_hide\n" );
+	CLIENT_COMMAND( pPlayer->edict(), "touch_hide shield\n" );
+	g_bShieldBtnShown[slot] = FALSE;
 }
 
 void Player_OnRespawnCamDone( CBasePlayer *pPlayer )
@@ -606,7 +609,10 @@ static void ResetSprintAndRegen( CBasePlayer *pPlayer )
 	g_flPlayerNextRegen[slot] = 0.0f;
 	g_flPlayerNextBreathe[slot] = 0.0f;
 	g_bPlayerWasLowHP[slot] = FALSE;
+	g_flPlayerNextHeartbeat[slot] = 0.0f;
+	g_bPlayerHeartbeat[slot] = FALSE;
 	STOP_SOUND( ENT( pPlayer->pev ), CHAN_STATIC, "player/breathe1.wav" );
+	STOP_SOUND( ENT( pPlayer->pev ), CHAN_STATIC, "player/CorazonLatiendo.wav" );
 	pPlayer->pev->maxspeed = 0.0f;
 	g_flRespawnUnfreezeTime[slot] = 0.0f;
 	g_bImmortalPending[slot] = FALSE;
@@ -614,6 +620,7 @@ static void ResetSprintAndRegen( CBasePlayer *pPlayer )
 	g_iImmortalLastSec[slot] = 0;
 	g_flShieldEndTime[slot] = 0.0f;
 	g_iShieldLastSec[slot] = 0;
+	g_bShieldBtnShown[slot] = FALSE;
 	g_bDiedDrowned[slot] = FALSE;
 	StopDrownSequence( pPlayer, TRUE );
 	pPlayer->EnableControl( TRUE );
@@ -679,9 +686,13 @@ static void UpdateSprintAndRegen( CBasePlayer *pPlayer )
 	}
 
 	// Boton de Escudo cada 60s y contador Escudo: 5..0 (canal 2, y = 0.14)
+	if( g_flShieldCooldownEnd[slot] > flNow + SHIELD_COOLDOWN )
+		g_flShieldCooldownEnd[slot] = flNow + SHIELD_COOLDOWN;
+
 	if( !g_bShieldBtnShown[slot] && flNow >= g_flShieldCooldownEnd[slot] )
 	{
 		CLIENT_COMMAND( pPlayer->edict(), "_shield_btn_show\n" );
+		CLIENT_COMMAND( pPlayer->edict(), "touch_show shield\n" );
 		g_bShieldBtnShown[slot] = TRUE;
 	}
 
@@ -796,6 +807,27 @@ static void UpdateSprintAndRegen( CBasePlayer *pPlayer )
 			g_bPlayerWasLowHP[slot] = FALSE;
 			g_flPlayerNextBreathe[slot] = 0.0f;
 		}
+	}
+
+	// 4. Corazon latiendo: inicia en <= 10 HP, sigue hasta llegar a 25 HP (audio de 1s)
+	if( pPlayer->pev->health > 0.0f && pPlayer->pev->health <= 10.0f )
+	{
+		g_bPlayerHeartbeat[slot] = TRUE;
+	}
+	else if( pPlayer->pev->health >= 25.0f )
+	{
+		if( g_bPlayerHeartbeat[slot] )
+		{
+			STOP_SOUND( ENT( pPlayer->pev ), CHAN_STATIC, "player/CorazonLatiendo.wav" );
+			g_bPlayerHeartbeat[slot] = FALSE;
+			g_flPlayerNextHeartbeat[slot] = 0.0f;
+		}
+	}
+
+	if( g_bPlayerHeartbeat[slot] && pPlayer->pev->health > 0.0f && flNow >= g_flPlayerNextHeartbeat[slot] )
+	{
+		EMIT_SOUND_DYN( ENT( pPlayer->pev ), CHAN_STATIC, "player/CorazonLatiendo.wav", 0.85f, ATTN_NONE, 0, PITCH_NORM );
+		g_flPlayerNextHeartbeat[slot] = flNow + 1.0f;
 	}
 }
 // El arma sigue en el inventario? (evita usar un puntero a un arma ya borrada)
@@ -1780,6 +1812,8 @@ void CBasePlayer::Killed( entvars_t *pevAttacker, int iGib )
 	BOOL bWillGib = ( ( pev->health < -40 && iGib != GIB_NEVER ) || iGib == GIB_ALWAYS ) ? TRUE : FALSE;
 
 	ResetSprintAndRegen( this );
+	g_flShieldCooldownEnd[iDeathSlot] = gpGlobals->time + SHIELD_COOLDOWN;
+	g_bShieldBtnShown[iDeathSlot] = FALSE;
 	STOP_SOUND( ENT( pev ), CHAN_STATIC, "player/tinnitus.wav" );
 	STOP_SOUND( ENT( pev ), CHAN_STREAM, "player/gordon/sonic_drown.wav" );
 
@@ -4045,6 +4079,7 @@ void CBasePlayer::Precache( void )
 	PRECACHE_SOUND( "misc/respawn_turn.wav" );
 	PRECACHE_SOUND( "misc/respawn_zoom.wav" );
 	PRECACHE_SOUND( "player/breathe1.wav" );
+	PRECACHE_SOUND( "player/CorazonLatiendo.wav" );
 	PRECACHE_SOUND( "misc/headshot.wav" );
 	PRECACHE_SOUND( "weapons/Crowbar/contrattack.wav" );
 	PRECACHE_SOUND( "misc/contra_alerta.wav" );
@@ -4152,15 +4187,21 @@ int slot = PendingSwitchSlot( this );
 	g_flPlayerNextRegen[slot] = 0.0f;
 	g_flPlayerNextBreathe[slot] = 0.0f;
 	g_bPlayerWasLowHP[slot] = FALSE;
+	g_flPlayerNextHeartbeat[slot] = 0.0f;
+	g_bPlayerHeartbeat[slot] = FALSE;
 	g_flRespawnUnfreezeTime[slot] = 0.0f;
 	g_bImmortalPending[slot] = FALSE;
 	g_flImmortalEndTime[slot] = 0.0f;
 	g_iImmortalLastSec[slot] = 0;
 	g_flShieldEndTime[slot] = 0.0f;
 	g_iShieldLastSec[slot] = 0;
+	g_bShieldBtnShown[slot] = FALSE;
+	if( g_flShieldCooldownEnd[slot] > gpGlobals->time + SHIELD_COOLDOWN )
+		g_flShieldCooldownEnd[slot] = gpGlobals->time;
 	g_bDiedDrowned[slot] = FALSE;
 	StopDrownSequence( this, TRUE );
 	STOP_SOUND( ENT( pev ), CHAN_STATIC, "player/breathe1.wav" );
+	STOP_SOUND( ENT( pev ), CHAN_STATIC, "player/CorazonLatiendo.wav" );
 	STOP_SOUND( ENT( pev ), CHAN_STREAM, "player/gordon/sonic_drown.wav" );
 	CLIENT_COMMAND( edict(), "cl_hloe_screen_blur 0\n" );
 	CLIENT_COMMAND( edict(), "_gameover_hide\n" );
