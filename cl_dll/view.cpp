@@ -1,4 +1,4 @@
-//========= Copyright (c) 1996-2002, Valve LLC, All rights reserved. ============
+//========= Copyright (c) 1996-2002, Valve LLC, All rights reserved. ============//
 //
 // Purpose: View/refresh setup functions (Custom BF3 / HL2 Feel + Iron Sight)
 //
@@ -24,8 +24,7 @@
 #include "hltv.h"
 #include "view.h"
 
-extern "C" 
-{
+extern "C" {
 	float vecNewViewAngles[3];
 	int iHasNewViewAngles;
 	float vecNewViewOrigin[3];
@@ -33,13 +32,10 @@ extern "C"
 	int iIsSpectator;
 }
 
-extern "C" 
-{
+extern "C" {
 	int CL_IsThirdPerson( void );
 	void CL_CameraOffset( float *ofs );
-
 	void DLLEXPORT V_CalcRefdef( struct ref_params_s *pparams );
-
 	void PM_ParticleLine( float *start, float *end, int pcolor, float life, float vert );
 	int PM_GetVisEntInfo( int ent );
 	int PM_GetPhysEntInfo( int ent );
@@ -47,7 +43,6 @@ extern "C"
 	void NormalizeAngles( float * angles );
 	float Distance( const float * v1, const float * v2 );
 	float AngleBetweenVectors( const float * v1, const float * v2 );
-
 	float vJumpOrigin[3];
 	float vJumpAngles[3];
 }
@@ -113,7 +108,6 @@ static bool V_IsTrainIntroMap( void )
 		szLower[i] = c;
 	}
 	szLower[i] = 0;
-
 	return ( strstr( szLower, "c0a0" ) != NULL );
 }
 
@@ -192,6 +186,8 @@ static bool g_bAiming = false;
 static bool g_bSprinting = false;
 static float g_flCurrentFOV = 100.0f;
 static float g_flAimBlend = 0.0f;
+static bool g_bContraCancelLockPending = false;
+static float g_flContraCancelLockUntil = 0.0f;
 
 // Camara sobre el hombro: lo lee in_camera.cpp (CL_CameraOffset)
 float g_flTPAimBlend = 0.0f;
@@ -355,6 +351,7 @@ void Cmd_SprintStop( void )
 
 void Cmd_ContraCancelAim( void )
 {
+	g_bContraCancelLockPending = true;
 	if ( g_bAiming )
 		V_SetAiming( false, true );
 }
@@ -363,7 +360,6 @@ void Cmd_TPShoulderSwap( void )
 {
 	if ( !CL_IsThirdPerson() || !g_bTPAimOn )
 		return;
-
 	g_flTPShoulderSignTarget = ( g_flTPShoulderSignTarget > 0.0f ) ? -1.0f : 1.0f;
 }
 
@@ -371,7 +367,6 @@ void Cmd_Spin180( void )
 {
 	if ( g_bSpin180Active || g_bRespawnCamActive || g_bDrownAnimActive || gEngfuncs.IsSpectateOnly() )
 		return;
-
 	g_bSpin180Active = true;
 	g_flSpin180Start = -1.0f;
 	g_flSpin180LastOffset = 0.0f;
@@ -392,7 +387,6 @@ extern "C" float CL_GetCrowbarSeqDuration( int iSeq, float flFallback )
 	cl_entity_t *view = gEngfuncs.GetViewModel();
 	if ( !view || !view->model )
 		return flFallback;
-
 	studiohdr_t *pstudiohdr = (studiohdr_t *)IEngineStudio.Mod_Extradata( view->model );
 	if ( pstudiohdr && iSeq >= 0 && iSeq < pstudiohdr->numseq )
 	{
@@ -400,7 +394,6 @@ extern "C" float CL_GetCrowbarSeqDuration( int iSeq, float flFallback )
 		if ( pseqdesc->fps > 0.0f && pseqdesc->numframes > 0 )
 			return (float)pseqdesc->numframes / pseqdesc->fps;
 	}
-
 	return flFallback;
 }
 
@@ -467,6 +460,32 @@ static float V_GetSeqDuration( studiohdr_t *pstudiohdr, int iSeq, float flFallba
 	return flFallback;
 }
 
+// Duracion util de reproduccion: termina ~1 frame antes de (numframes - 1)
+// para que StudioCalcRotations nunca salte al frame 0 en el ultimo instante
+static float V_GetSeqPlayDuration( studiohdr_t *pstudiohdr, int iSeq, float flFallback )
+{
+	if ( !pstudiohdr || iSeq < 0 || iSeq >= pstudiohdr->numseq )
+		return flFallback;
+	mstudioseqdesc_t *pseq = (mstudioseqdesc_t *)( (byte *)pstudiohdr + pstudiohdr->seqindex ) + iSeq;
+	if ( pseq->fps > 0.0f && pseq->numframes > 1 )
+	{
+		float flFrame = 1.0f / pseq->fps;
+		float flMargin = ( flFrame > 0.035f ) ? flFrame : 0.035f;
+		float flDur = (float)( pseq->numframes - 1 ) / pseq->fps - flMargin;
+		return ( flDur > 0.05f ) ? flDur : 0.05f;
+	}
+	return flFallback;
+}
+
+static void V_PlayViewAnim( cl_entity_t *view, int iSeq, float flTime )
+{
+	gEngfuncs.pfnWeaponAnim( iSeq, view->curstate.body );
+	view->curstate.sequence = iSeq;
+	view->curstate.frame = 0.0f;
+	view->curstate.animtime = flTime;
+	view->curstate.framerate = 1.0f;
+}
+
 static bool V_IsSeqLooping( studiohdr_t *pstudiohdr, int iSeq )
 {
 	if ( !pstudiohdr || iSeq < 0 || iSeq >= pstudiohdr->numseq )
@@ -498,39 +517,85 @@ static void V_UpdateViewModelAnims( struct ref_params_s *pparams, cl_entity_t *v
 	static char  s_szLastModel[128] = "";
 	static int   s_iRunState = 0;          // 0=normal, 1=runstart, 2=run1, 3=runend
 	static float s_flRunStateEnd = 0.0f;
+	static float s_flRunAnimStart = 0.0f;
 	static float s_flLastTime = 0.0f;
 	static bool  s_bAimFirePlaying = false;
 	static float s_flAimFireEnd = 0.0f;
+	static float s_flAimFireAnimTime = -1.0f;
 	static int   s_iLastIdleSeq = 0;
+	static int   s_iFireSeq = -1;
+	static float s_flFireAnimTime = -1.0f;
+	static float s_flFireEnd = 0.0f;
 
 	if ( pparams->time < s_flLastTime - 0.1f )
 	{
 		s_szLastModel[0] = 0;
 		s_iRunState = 0;
 		s_flRunStateEnd = 0.0f;
+		s_flRunAnimStart = 0.0f;
 		s_bAimFirePlaying = false;
 		s_flAimFireEnd = 0.0f;
+		s_flAimFireAnimTime = -1.0f;
 		s_iLastIdleSeq = 0;
+		s_iFireSeq = -1;
+		s_flFireAnimTime = -1.0f;
+		s_flFireEnd = 0.0f;
+		g_bContraCancelLockPending = false;
+		g_flContraCancelLockUntil = 0.0f;
 	}
 	s_flLastTime = pparams->time;
+
+	if ( g_bContraCancelLockPending )
+	{
+		g_bContraCancelLockPending = false;
+		g_flContraCancelLockUntil = pparams->time + 0.55f;
+	}
+	if ( pparams->time < g_flContraCancelLockUntil - 2.0f )
+		g_flContraCancelLockUntil = 0.0f;
 
 	if ( !view || !view->model || !szVMName || !szVMName[0] || bDrownCam || bDeathCam || pparams->health <= 0 )
 	{
 		s_iRunState = 0;
 		s_flRunStateEnd = 0.0f;
+		s_flRunAnimStart = 0.0f;
 		s_bAimFirePlaying = false;
 		s_flAimFireEnd = 0.0f;
+		s_flAimFireAnimTime = -1.0f;
+		s_iFireSeq = -1;
+		s_flFireAnimTime = -1.0f;
+		s_flFireEnd = 0.0f;
 		return;
 	}
 
-	// La palanca se controla en dlls/crowbar.cpp
+	// La palanca se controla en dlls/crowbar.cpp (aqui tambien ya termino el cambio de contraataque)
 	if ( strstr( szVMName, "crowbar" ) )
 	{
+		g_flContraCancelLockUntil = 0.0f;
 		s_szLastModel[0] = 0;
 		s_iRunState = 0;
 		s_flRunStateEnd = 0.0f;
+		s_flRunAnimStart = 0.0f;
 		s_bAimFirePlaying = false;
 		s_flAimFireEnd = 0.0f;
+		s_flAimFireAnimTime = -1.0f;
+		s_iFireSeq = -1;
+		s_flFireAnimTime = -1.0f;
+		s_flFireEnd = 0.0f;
+		return;
+	}
+
+	// Si se cancelo la mira por +contrattack, no sobrescribir la animacion de contraataque
+	if ( pparams->time < g_flContraCancelLockUntil )
+	{
+		s_iRunState = 0;
+		s_flRunStateEnd = 0.0f;
+		s_flRunAnimStart = 0.0f;
+		s_bAimFirePlaying = false;
+		s_flAimFireEnd = 0.0f;
+		s_flAimFireAnimTime = -1.0f;
+		s_iFireSeq = -1;
+		s_flFireAnimTime = -1.0f;
+		s_flFireEnd = 0.0f;
 		return;
 	}
 
@@ -541,9 +606,14 @@ static void V_UpdateViewModelAnims( struct ref_params_s *pparams, cl_entity_t *v
 		s_szLastModel[sizeof( s_szLastModel ) - 1] = 0;
 		s_iRunState = 0;
 		s_flRunStateEnd = 0.0f;
+		s_flRunAnimStart = 0.0f;
 		s_bAimFirePlaying = false;
 		s_flAimFireEnd = 0.0f;
+		s_flAimFireAnimTime = -1.0f;
 		s_iLastIdleSeq = 0;
+		s_iFireSeq = -1;
+		s_flFireAnimTime = -1.0f;
+		s_flFireEnd = 0.0f;
 		return;
 	}
 
@@ -572,51 +642,72 @@ static void V_UpdateViewModelAnims( struct ref_params_s *pparams, cl_entity_t *v
 	bool bCurIsIronIdle = ( iIronIdle >= 0 && iCurSeq == iIronIdle );
 	bool bCurIsIronFire = ( iIronFire >= 0 && iCurSeq == iIronFire );
 
+	bool bCurIsProtected = ( V_ContainsI( szLabel, "reload" )  ||
+	                         V_ContainsI( szLabel, "draw" )    ||
+	                         V_ContainsI( szLabel, "deploy" )  ||
+	                         V_ContainsI( szLabel, "holster" ) ||
+	                         V_ContainsI( szLabel, "pump" )    ||
+	                         V_ContainsI( szLabel, "spin" ) );
+	bool bCurIsFire = ( !bCurIsProtected && (
+	                    V_ContainsI( szLabel, "fire" )    ||
+	                    V_ContainsI( szLabel, "shoot" )   ||
+	                    V_ContainsI( szLabel, "launch" )  ||
+	                    V_ContainsI( szLabel, "grenade" ) ) );
+
 	if ( bCurIsIdle )
 		s_iLastIdleSeq = iCurSeq;
 
-	int iSafeIdle = ( s_iLastIdleSeq >= 0 && s_iLastIdleSeq < pstudiohdr->numseq ) ? s_iLastIdleSeq : 0;
+	int iIdle1 = V_FindSeqByName( pstudiohdr, "idle1" );
+	if ( iIdle1 < 0 ) iIdle1 = V_FindSeqByName( pstudiohdr, "idle" );
+	if ( iIdle1 < 0 ) iIdle1 = V_FindSeqByName( pstudiohdr, "longidle" );
+	int iSafeIdle = ( iIdle1 >= 0 ) ? iIdle1 : ( ( s_iLastIdleSeq >= 0 && s_iLastIdleSeq < pstudiohdr->numseq ) ? s_iLastIdleSeq : 0 );
 
 	// --- 1. Revolver (.357): 2 brazos al apuntar (ironsight / ironsightfire) ---
 	if ( bIsPython && iIronIdle >= 0 )
 	{
 		if ( bCurIsIronFire )
 		{
-			if ( !s_bAimFirePlaying )
+			if ( !s_bAimFirePlaying || view->curstate.animtime != s_flAimFireAnimTime )
 			{
 				s_bAimFirePlaying = true;
-				s_flAimFireEnd = pparams->time + V_GetSeqDuration( pstudiohdr, iIronFire, 0.55f );
+				s_flAimFireAnimTime = view->curstate.animtime;
+				s_flAimFireEnd = pparams->time + V_GetSeqPlayDuration( pstudiohdr, iIronFire, 0.55f );
 			}
 			s_iRunState = 0;
 			s_flRunStateEnd = 0.0f;
+			s_iFireSeq = -1;
+			s_flFireAnimTime = -1.0f;
 			if ( pparams->time >= s_flAimFireEnd )
 			{
 				s_bAimFirePlaying = false;
+				s_flAimFireAnimTime = -1.0f;
 				int iNext = g_bAiming ? iIronIdle : iSafeIdle;
-				gEngfuncs.pfnWeaponAnim( iNext, view->curstate.body );
-				view->curstate.sequence = iNext;
+				V_PlayViewAnim( view, iNext, pparams->time );
 			}
-			view->curstate.framerate = 1.0f;
+			else
+			{
+				view->curstate.framerate = 1.0f;
+			}
 			return;
 		}
 		s_bAimFirePlaying = false;
+		s_flAimFireAnimTime = -1.0f;
 
 		if ( g_bAiming )
 		{
 			s_iRunState = 0;
 			s_flRunStateEnd = 0.0f;
+			s_iFireSeq = -1;
+			s_flFireAnimTime = -1.0f;
 			if ( bCurIsIdle || bCurIsRun )
-			{
-				gEngfuncs.pfnWeaponAnim( iIronIdle, view->curstate.body );
-				view->curstate.sequence = iIronIdle;
-			}
-			view->curstate.framerate = 1.0f;
+				V_PlayViewAnim( view, iIronIdle, pparams->time );
+			else
+				view->curstate.framerate = 1.0f;
 			return;
 		}
 		else if ( bCurIsIronIdle )
 		{
-			gEngfuncs.pfnWeaponAnim( iSafeIdle, view->curstate.body );
-			view->curstate.sequence = iSafeIdle;
+			V_PlayViewAnim( view, iSafeIdle, pparams->time );
 			iCurSeq = iSafeIdle;
 			bCurIsIdle = true;
 			bCurIsIronIdle = false;
@@ -629,12 +720,43 @@ static void V_UpdateViewModelAnims( struct ref_params_s *pparams, cl_entity_t *v
 
 	bool bShouldRun = ( g_bSprinting && !g_bAiming && pparams->simvel.Length2D() > 180.0f );
 
-	// No interrumpir disparo, recarga, draw, spinup, bomba ni holster
-	if ( !( bCurIsIdle || bCurIsRun || bCurIsIronIdle ) )
+	// No interrumpir recarga, draw, spinup, pump ni holster
+	if ( !( bCurIsIdle || bCurIsRun || bCurIsIronIdle || bCurIsFire ) )
 	{
 		s_iRunState = 0;
 		s_flRunStateEnd = 0.0f;
+		s_flRunAnimStart = 0.0f;
+		s_iFireSeq = -1;
+		s_flFireAnimTime = -1.0f;
 		return;
+	}
+
+	// En disparos: deja acabar la animacion de tiro y enseguida retoma correr
+	// (sin esperar los 3-15s de WeaponIdle() de HL1)
+	if ( bCurIsFire )
+	{
+		if ( iCurSeq != s_iFireSeq || view->curstate.animtime != s_flFireAnimTime )
+		{
+			s_iFireSeq = iCurSeq;
+			s_flFireAnimTime = view->curstate.animtime;
+			s_flFireEnd = pparams->time + V_GetSeqDuration( pstudiohdr, iCurSeq, 0.35f );
+			s_iRunState = 0;
+			s_flRunStateEnd = 0.0f;
+			return;
+		}
+		if ( pparams->time < s_flFireEnd || !bShouldRun )
+		{
+			s_iRunState = 0;
+			s_flRunStateEnd = 0.0f;
+			return;
+		}
+		s_iFireSeq = -1;
+		s_flFireAnimTime = -1.0f;
+	}
+	else
+	{
+		s_iFireSeq = -1;
+		s_flFireAnimTime = -1.0f;
 	}
 
 	if ( bShouldRun )
@@ -643,36 +765,42 @@ static void V_UpdateViewModelAnims( struct ref_params_s *pparams, cl_entity_t *v
 		{
 			if ( iRunStart >= 0 )
 			{
-				gEngfuncs.pfnWeaponAnim( iRunStart, view->curstate.body );
-				view->curstate.sequence = iRunStart;
+				V_PlayViewAnim( view, iRunStart, pparams->time );
 				s_iRunState = 1;
-				s_flRunStateEnd = pparams->time + V_GetSeqDuration( pstudiohdr, iRunStart, 0.44f );
+				s_flRunAnimStart = pparams->time;
+				s_flRunStateEnd = pparams->time + V_GetSeqPlayDuration( pstudiohdr, iRunStart, 0.35f );
 			}
 			else
 			{
-				gEngfuncs.pfnWeaponAnim( iRun1, view->curstate.body );
-				view->curstate.sequence = iRun1;
+				V_PlayViewAnim( view, iRun1, pparams->time );
 				s_iRunState = 2;
-				s_flRunStateEnd = pparams->time + V_GetSeqDuration( pstudiohdr, iRun1, 0.40f );
+				s_flRunAnimStart = pparams->time;
+				s_flRunStateEnd = pparams->time + V_GetSeqPlayDuration( pstudiohdr, iRun1, 0.40f );
 			}
 		}
 		else if ( s_iRunState == 1 )
 		{
-			if ( pparams->time >= s_flRunStateEnd || bCurIsIdle )
+			if ( pparams->time >= s_flRunStateEnd )
 			{
-				gEngfuncs.pfnWeaponAnim( iRun1, view->curstate.body );
-				view->curstate.sequence = iRun1;
+				V_PlayViewAnim( view, iRun1, pparams->time );
 				s_iRunState = 2;
-				s_flRunStateEnd = pparams->time + V_GetSeqDuration( pstudiohdr, iRun1, 0.40f );
+				s_flRunAnimStart = pparams->time;
+				s_flRunStateEnd = pparams->time + V_GetSeqPlayDuration( pstudiohdr, iRun1, 0.40f );
+			}
+			else if ( bCurIsIdle && iRunStart >= 0 )
+			{
+				// Mantiene runstart sin reiniciar ni parpadear si llego un idle del servidor
+				view->curstate.sequence = iRunStart;
+				view->curstate.animtime = s_flRunAnimStart;
 			}
 		}
 		else if ( s_iRunState == 2 )
 		{
 			if ( bCurIsIdle || ( !V_IsSeqLooping( pstudiohdr, iRun1 ) && pparams->time >= s_flRunStateEnd ) )
 			{
-				gEngfuncs.pfnWeaponAnim( iRun1, view->curstate.body );
-				view->curstate.sequence = iRun1;
-				s_flRunStateEnd = pparams->time + V_GetSeqDuration( pstudiohdr, iRun1, 0.40f );
+				V_PlayViewAnim( view, iRun1, pparams->time );
+				s_flRunAnimStart = pparams->time;
+				s_flRunStateEnd = pparams->time + V_GetSeqPlayDuration( pstudiohdr, iRun1, 0.40f );
 			}
 		}
 		view->curstate.framerate = 1.0f;
@@ -683,16 +811,15 @@ static void V_UpdateViewModelAnims( struct ref_params_s *pparams, cl_entity_t *v
 		{
 			if ( iRunEnd >= 0 )
 			{
-				gEngfuncs.pfnWeaponAnim( iRunEnd, view->curstate.body );
-				view->curstate.sequence = iRunEnd;
+				V_PlayViewAnim( view, iRunEnd, pparams->time );
 				s_iRunState = 3;
-				s_flRunStateEnd = pparams->time + V_GetSeqDuration( pstudiohdr, iRunEnd, 0.44f );
+				s_flRunAnimStart = pparams->time;
+				s_flRunStateEnd = pparams->time + V_GetSeqPlayDuration( pstudiohdr, iRunEnd, 0.35f );
 			}
 			else
 			{
 				s_iRunState = 0;
-				gEngfuncs.pfnWeaponAnim( iSafeIdle, view->curstate.body );
-				view->curstate.sequence = iSafeIdle;
+				V_PlayViewAnim( view, iSafeIdle, pparams->time );
 			}
 		}
 		else if ( s_iRunState == 3 )
@@ -700,14 +827,18 @@ static void V_UpdateViewModelAnims( struct ref_params_s *pparams, cl_entity_t *v
 			if ( pparams->time >= s_flRunStateEnd )
 			{
 				s_iRunState = 0;
-				gEngfuncs.pfnWeaponAnim( iSafeIdle, view->curstate.body );
-				view->curstate.sequence = iSafeIdle;
+				V_PlayViewAnim( view, iSafeIdle, pparams->time );
+			}
+			else if ( bCurIsIdle && iRunEnd >= 0 )
+			{
+				// Evita que un idle del servidor interrumpa runend con 1 frame raro
+				view->curstate.sequence = iRunEnd;
+				view->curstate.animtime = s_flRunAnimStart;
 			}
 		}
 		else if ( bCurIsRun )
 		{
-			gEngfuncs.pfnWeaponAnim( iSafeIdle, view->curstate.body );
-			view->curstate.sequence = iSafeIdle;
+			V_PlayViewAnim( view, iSafeIdle, pparams->time );
 		}
 	}
 }
@@ -728,6 +859,7 @@ float V_CalcBob( struct ref_params_s *pparams )
 	float cycle;
 	static float lasttime;
 	vec3_t	vel;
+	
 
 	if( pparams->onground == -1 ||
 		 pparams->time == lasttime )
@@ -766,13 +898,13 @@ float V_CalcRoll( vec3_t angles, vec3_t velocity, float rollangle, float rollspe
 	float side;
 	float value;
 	vec3_t forward, right, up;
-
+	
 	AngleVectors( angles, forward, right, up );
-
+	
 	side = DotProduct( velocity, right );
 	sign = side < 0.0f ? -1.0f : 1.0f;
 	side = fabs( side );
-
+	
 	value = rollangle;
 	if( side < rollspeed )
 	{
@@ -816,8 +948,8 @@ void V_CalcViewModelLag( struct ref_params_s *pparams, vec3_t &origin, vec3_t &a
 	static bool s_bLagInit = false;
 
 	vec3_t forward, right, up;
-	AngleVectors( original_angles, forward, right, up ); 
-
+	AngleVectors( original_angles, forward, right, up );
+ 
 	// Primer frame, carga de mapa o pausa larga: sin tiron
 	if ( !s_bLagInit || pparams->frametime > 0.25f )
 	{
@@ -828,31 +960,30 @@ void V_CalcViewModelLag( struct ref_params_s *pparams, vec3_t &origin, vec3_t &a
 	if ( pparams->frametime != 0.0f )
 	{
 		vec3_t vDifference;
-		VectorSubtract( forward, m_vecLastFacing, vDifference ); 
-
+		VectorSubtract( forward, m_vecLastFacing, vDifference );
+ 
 		float flSpeed = 5.0f;
 		float flDiff = Length( vDifference );
 		if ( flDiff > 1.5f )
 		{
 			float flScale = flDiff / 1.5f;
 			flSpeed *= flScale;
-		} 
-
+		}
+ 
 		// Con pocos FPS el paso no puede pasarse de 1 (evita que el arma oscile)
 		float flStep = Q_min( flSpeed * pparams->frametime, 1.0f );
 		VectorMA( m_vecLastFacing, flStep, vDifference, m_vecLastFacing );
 		VectorNormalize( m_vecLastFacing );
-
 		// Half-Life 2 usa 5.0 (antes estaba en 2.5, la mitad)
 		VectorMA( origin, -5.0f * flFovComp * flLagScale, vDifference, origin );
-	} 
-
+	}
+ 
 	float pitch = original_angles[PITCH];
 	if ( pitch > 180.0f )
 		pitch -= 360.0f;
 	else if ( pitch < -180.0f )
-		pitch += 360.0f; 
-
+		pitch += 360.0f;
+ 
 	// Desplazamiento por mirar arriba/abajo (en HL2 original vale 1.0; aqui 0.5 para que el arma
 	// no se vaya hacia el centro al mirar abajo). Ajustable con cl_weapon_lag_pitch.
 	float flPitchScale = cl_weapon_lag_pitch ? cl_weapon_lag_pitch->value : 0.5f;
@@ -902,8 +1033,8 @@ void V_CalcGunAngle( struct ref_params_s *pparams )
 	static float flOldVelZ = 0.0f;
 	static float flLandOffset = 0.0f;
 	static float flAirOffset = 0.0f;
-
 	float flVelZ = pparams->simvel[2];
+
 	if ( pparams->onground != -1 && flOldVelZ < -100.0f )
 	{
 		flLandOffset = flOldVelZ * 0.022f;
@@ -949,7 +1080,7 @@ void V_CalcViewRoll( struct ref_params_s *pparams )
 {
 	float side;
 	cl_entity_t *viewentity;
-
+	
 	viewentity = gEngfuncs.GetEntityByIndex( pparams->viewentity );
 	if( !viewentity )
 		return;
@@ -978,7 +1109,6 @@ void V_CalcIntermissionRefdef( struct ref_params_s *pparams )
 
 	old = v_idlescale;
 	v_idlescale = 1;
-
 	V_AddIdle( pparams );
 
 	if( gEngfuncs.IsSpectateOnly() )
@@ -988,7 +1118,6 @@ void V_CalcIntermissionRefdef( struct ref_params_s *pparams )
 	}
 
 	v_idlescale = old;
-
 	v_cl_angles = pparams->cl_viewangles;
 	v_origin = pparams->vieworg;
 	v_angles = pparams->viewangles;
@@ -1000,10 +1129,8 @@ void V_CalcIntermissionRefdef( struct ref_params_s *pparams )
 typedef struct {
 	float Origins[ORIGIN_BACKUP][3];
 	float OriginTime[ORIGIN_BACKUP];
-
 	float Angles[ORIGIN_BACKUP][3];
 	float AngleTime[ORIGIN_BACKUP];
-
 	int CurrentOrigin;
 	int CurrentAngle;
 } viewinterp_t;
@@ -1266,6 +1393,7 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 	{
 		int contents, waterDist, waterEntity;
 		vec3_t point;
+
 		waterDist = cl_waterdist->value;
 
 		if( pparams->hardware )
@@ -1282,6 +1410,7 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 		}
 		
 		VectorCopy( pparams->vieworg, point );
+
 		if( pparams->waterlevel == 2 )	
 		{
 			point[2] -= waterDist;
@@ -1377,7 +1506,6 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 			else
 				gEngfuncs.pfnClientCmd( "_tpaim_off\n" );
 		}
-
 		g_flTPAimDist = cl_tpaim_dist ? cl_tpaim_dist->value : 55.0f;
 		float flTPTarget = bTPWant ? 1.0f : 0.0f;
 		g_flTPAimBlend += ( flTPTarget - g_flTPAimBlend ) * Q_min( pparams->frametime * 7.0f, 1.0f );
@@ -1395,6 +1523,7 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 		g_flTPShoulderSign += ( g_flTPShoulderSignTarget - g_flTPShoulderSign ) * Q_min( pparams->frametime * 9.0f, 1.0f );
 		if ( fabs( g_flTPShoulderSign - g_flTPShoulderSignTarget ) < 0.002f )
 			g_flTPShoulderSign = g_flTPShoulderSignTarget;
+
 		float flTPSide = ( cl_tpaim_x ? cl_tpaim_x->value : 18.0f ) * g_flTPAimBlend * g_flTPShoulderSign;
 		float flTPUp   = ( cl_tpaim_z ? cl_tpaim_z->value : 4.0f ) * g_flTPAimBlend;
 		for( i = 0; i < 3; i++ )
@@ -1440,6 +1569,7 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 				VectorAngles( vecCamDir, vecTargetCamAngles );
 				vecTargetCamAngles[PITCH] = -vecTargetCamAngles[PITCH];
 				vecTargetCamAngles[ROLL]  = 0.0f;
+
 				for ( int a = 0; a < 2; a++ )
 				{
 					float d = vecTargetCamAngles[a] - camAngles[a];
@@ -1675,6 +1805,7 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 	view->origin[2] += bob;
 
 	view->origin[2] -= 1.0f;
+
 	if( pparams->viewsize == 110.0f )
 	{
 		view->origin[2] += 1.0f;
@@ -1697,7 +1828,6 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 
 	// Desplazamiento fisico lateral de brazos al hacer strafe (estilo Battlefield 3)
 	float flStrafeScalePos = ( cl_weapon_strafe ? cl_weapon_strafe->value : 1.0f ) * ( 1.0f - g_flAimBlend );
-
 	static float flBodyStrafePos = 0.0f;
 	float flSideVel = DotProduct( pparams->simvel, pparams->right );
 	flBodyStrafePos += ( flSideVel - flBodyStrafePos ) * Q_min( pparams->frametime * 8.0f, 1.0f );
@@ -1721,8 +1851,8 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 
 	static float flBobBlend = 0.0f;
 	float flWalkSpeed = pparams->simvel.Length2D();
-	float flTargetBlend = ( pparams->onground != -1 && flWalkSpeed > 20.0f ) ? Q_min( flWalkSpeed / 320.0f, 1.15f ) : 0.0f;	
-
+	float flTargetBlend = ( pparams->onground != -1 && flWalkSpeed > 20.0f ) ? Q_min( flWalkSpeed / 320.0f, 1.15f ) : 0.0f;
+	
 	// Suaviza el inicio y fin del paso para que no corte de golpe al detenerse
 	flBobBlend += ( flTargetBlend - flBobBlend ) * Q_min( pparams->frametime * 9.0f, 1.0f );
 
@@ -1769,9 +1899,11 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 		// AddViewmodelBob de HL2
 		VectorMA( view->origin, flVertBob * 0.1f, pparams->forward, view->origin );
 		view->origin[2] += flVertBob * 0.1f;
+
 		view->angles[ROLL]  += flVertBob * 0.5f;
 		view->angles[PITCH] += flVertBob * 0.4f;   // (el pitch del arma va invertido en GoldSrc)
 		view->angles[YAW]   -= flLatBob * 0.3f;
+
 		VectorMA( view->origin, flLatBob * 0.8f, pparams->right, view->origin );
 	}
 
@@ -1781,7 +1913,6 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 		float flExtraX = cl_ironsight_x ? cl_ironsight_x->value : 0.0f;
 		float flExtraY = cl_ironsight_y ? cl_ironsight_y->value : 0.0f;
 		float flExtraZ = cl_ironsight_z ? cl_ironsight_z->value : 0.0f;
-
 		VectorMA( view->origin, ( vecAimOffset[0] + flExtraY ) * g_flAimBlend, pparams->forward, view->origin );
 		VectorMA( view->origin, ( vecAimOffset[1] + flExtraX ) * g_flAimBlend, pparams->right, view->origin );
 		VectorMA( view->origin, ( vecAimOffset[2] + flExtraZ ) * g_flAimBlend, pparams->up, view->origin );
@@ -1799,14 +1930,13 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 
 	VectorAdd( pparams->viewangles, pparams->punchangle, pparams->viewangles );
 	VectorAdd( pparams->viewangles, (float *)&g_ev_punchangle, pparams->viewangles );
-
 	V_DropPunchAngle( pparams->frametime, (float *)&g_ev_punchangle );
 
 #if 1
 	if( !pparams->smoothing && pparams->onground && pparams->simorg[2] - oldz > 0.0f )
 	{
 		float steptime;
-
+		
 		steptime = pparams->time - lasttime;
 		if( steptime < 0 )
 			steptime = 0;
@@ -1824,7 +1954,6 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 		oldz = pparams->simorg[2];
 	}
 #endif
-
 	{
 		static float lastorg[3];
 		vec3_t delta;
@@ -1879,6 +2008,7 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 				if( Length( delta ) < 64.0f )
 				{
 					VectorSubtract( neworg, pparams->simorg, delta );
+
 					VectorAdd( pparams->simorg, delta, pparams->simorg );
 					VectorAdd( pparams->vieworg, delta, pparams->vieworg );
 					VectorAdd( view->origin, delta, view->origin );
@@ -1902,7 +2032,6 @@ void V_CalcNormalRefdef( struct ref_params_s *pparams )
 			pitch -= 360.0f;
 		else if( pitch < -180.0f )
 			pitch += 360.0f;
-
 		pitch /= -3.0f;
 
 		ent->angles[0] = pitch;
@@ -2003,7 +2132,6 @@ void V_SmoothInterpolateAngles( float * startAngle, float * endAngle, float * fi
 		if( absd > 0.01f )
 		{
 			frac = degreesPerSec * v_frametime;
-
 			threshhold= degreesPerSec / 4.0f;
 
 			if( absd < threshhold )
@@ -2041,7 +2169,6 @@ void V_GetChaseOrigin( float * angles, float * origin, float distance, float * r
 	vec3_t vecStart;
 	pmtrace_t *trace = 0;
 	int maxLoops = 8;
-
 	int ignoreent = -1;
 	
 	cl_entity_t *ent = NULL;
@@ -2059,7 +2186,6 @@ void V_GetChaseOrigin( float * angles, float * origin, float distance, float * r
 			break;
 
 		ent = gEngfuncs.GetEntityByIndex( PM_GetPhysEntInfo( trace->ent ) );
-
 		if( ent == NULL )
 			break;
 
@@ -2095,12 +2221,11 @@ void V_GetSingleTargetCam( cl_entity_t * ent1, float * angle, float * origin )
 	float distance = 112.0f + ( 16.0f * dfactor );
 	
 	if( flags & DRC_FLAG_FINAL )
-		distance *= 2.0f;	
+		distance *= 2.0f;
 	else if( deadPlayer )
-		distance *= 1.5f;	
-	
+		distance *= 1.5f;
+		
 	v_lastDistance += v_frametime * 32.0f;
-
 	if( distance > v_lastDistance )
 		distance = v_lastDistance;
 
@@ -2150,12 +2275,11 @@ float MaxAngleBetweenAngles( float *a1, float *a2 )
 			d -= 360.0f;
 		}
 		else if( d < -180.0f )
-		{
-				d += 360.0f;
+		{	
+			d += 360.0f;
 		}
 
 		d = fabs( d );
-
 		if( d > maxd )
 			maxd = d;
 	}
@@ -2172,10 +2296,9 @@ void V_GetDoubleTargetsCam( cl_entity_t *ent1, cl_entity_t *ent2, float *angle, 
 	float distance = 112.0f + ( 16.0f * dfactor );
 
 	if( flags & DRC_FLAG_FINAL )
-		distance *= 2.0f;	
-
+		distance *= 2.0f;
+	
 	v_lastDistance += v_frametime * 32.0f;
-
 	if( distance > v_lastDistance )
 		distance = v_lastDistance;
 
@@ -2254,10 +2377,9 @@ void V_GetDirectedChasePosition(cl_entity_t *ent1, cl_entity_t *ent2,float *angl
 		float distance = 112.0f + ( 16.0f * dfactor );
 
 		if( flags & DRC_FLAG_FINAL )
-			distance *= 2.0f;	
-
+			distance *= 2.0f;
+		
 		v_lastDistance += v_frametime * 32.0f;
-
 		if( distance > v_lastDistance )
 			distance = v_lastDistance;
 
@@ -2333,7 +2455,6 @@ void V_GetInEyePos( int target, float *origin, float *angles )
 	}
 
 	cl_entity_t *ent = gEngfuncs.GetEntityByIndex( target );
-
 	if( !ent )
 		return;
 
@@ -2430,7 +2551,6 @@ int V_FindViewModelByWeaponModel( int weaponindex )
 	};
 
 	struct model_s *weaponModel = IEngineStudio.GetModelByIndex( weaponindex );
-
 	if( weaponModel )
 	{
 		int len = strlen( weaponModel->name );
@@ -2444,7 +2564,6 @@ int V_FindViewModelByWeaponModel( int weaponindex )
 			}
 			i++;
 		}
-
 		return 0;
 	}
 	else
@@ -2600,7 +2719,6 @@ void V_CalcSpectatorRefdef( struct ref_params_s * pparams )
 void DLLEXPORT V_CalcRefdef( struct ref_params_s *pparams )
 {
 	g_bDeathCam = 0;	// lo vuelve a activar V_CalcNormalRefdef si corresponde
-
 	if( pparams->intermission )
 	{
 		V_CalcIntermissionRefdef( pparams );	

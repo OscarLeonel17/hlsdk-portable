@@ -286,6 +286,7 @@ void CHudHealth::Reset( void )
 	{
 		gEngfuncs.pfnClientCmd( "_gameover_btn_hide\n" );
 		gEngfuncs.pfnClientCmd( "_death_show_buttons\n" );
+		gEngfuncs.pfnClientCmd( "touch_hide invnext; touch_hide imprev; touch_hide invprev\n" );
 	}
 	m_bGameOverPending = 0;
 	m_bGameOverActive = 0;
@@ -377,6 +378,7 @@ void CHudHealth::HideGameOver( void )
 	gEngfuncs.pfnClientCmd( "cl_hloe_screen_blur 0\n" );
 	gEngfuncs.pfnClientCmd( "_gameover_btn_hide\n" );
 	gEngfuncs.pfnClientCmd( "_death_show_buttons\n" );
+	gEngfuncs.pfnClientCmd( "touch_hide invnext; touch_hide imprev; touch_hide invprev\n" );
 }
 
 void CHudHealth::RetryGameOver( void )
