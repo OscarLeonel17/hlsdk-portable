@@ -22,6 +22,89 @@
 #include "player.h"
 #include "gamerules.h"
 
+#if !CLIENT_DLL
+#include "studio.h"
+#endif
+
+#if CLIENT_DLL
+extern "C" int CL_IsIronSightAiming( void );
+extern "C" int CL_FindViewModelSequence( const char *pszName );
+#else
+extern BOOL Player_IsAiming( CBasePlayer *pPlayer );
+#endif
+
+static inline bool PythonIsAiming( CBasePlayer *pPlayer )
+{
+#if CLIENT_DLL
+	return CL_IsIronSightAiming() != 0;
+#else
+	return Player_IsAiming( pPlayer ) != FALSE;
+#endif
+}
+
+static bool PythonStrEqI( const char *a, const char *b )
+{
+	if ( !a || !b )
+		return false;
+	while ( *a && *b )
+	{
+		char ca = *a++;
+		char cb = *b++;
+		if ( ca >= 'A' && ca <= 'Z' ) ca += 'a' - 'A';
+		if ( cb >= 'A' && cb <= 'Z' ) cb += 'a' - 'A';
+		if ( ca != cb )
+			return false;
+	}
+	return ( *a == 0 && *b == 0 );
+}
+
+// Busca secuencias por nombre dentro de v_357.mdl para soportar el orden nuevo
+// (incluyendo ironsight #12 e ironsightfire #3 aunque cambien los indices)
+static int PythonSeq( const char *pszName, int iFallback )
+{
+#if CLIENT_DLL
+	int iFound = CL_FindViewModelSequence( pszName );
+	return ( iFound >= 0 ) ? iFound : iFallback;
+#else
+	static bool s_bLoaded = false;
+	static char s_szNames[32][32];
+	static int  s_iNumSeq = 0;
+
+	if ( !s_bLoaded )
+	{
+		s_bLoaded = true;
+		int iLen = 0;
+		byte *pFile = LOAD_FILE_FOR_ME( "models/v_357.mdl", &iLen );
+		if ( pFile )
+		{
+			if ( iLen >= (int)sizeof( studiohdr_t ) )
+			{
+				studiohdr_t *phdr = (studiohdr_t *)pFile;
+				if ( memcmp( pFile, "IDST", 4 ) == 0 && phdr->numseq > 0 && phdr->seqindex > 0 &&
+				     phdr->seqindex + phdr->numseq * (int)sizeof( mstudioseqdesc_t ) <= iLen )
+				{
+					mstudioseqdesc_t *pseq = (mstudioseqdesc_t *)( pFile + phdr->seqindex );
+					s_iNumSeq = ( phdr->numseq < 32 ) ? phdr->numseq : 32;
+					for ( int i = 0; i < s_iNumSeq; i++ )
+					{
+						strncpy( s_szNames[i], pseq[i].label, 31 );
+						s_szNames[i][31] = 0;
+					}
+				}
+			}
+			FREE_FILE( pFile );
+		}
+	}
+
+	for ( int i = 0; i < s_iNumSeq; i++ )
+	{
+		if ( PythonStrEqI( s_szNames[i], pszName ) )
+			return i;
+	}
+	return iFallback;
+#endif
+}
+
 enum python_e
 {
 	PYTHON_IDLE1 = 0,
@@ -111,7 +194,7 @@ BOOL CPython::Deploy()
 		pev->body = 0;
 	}
 
-	return DefaultDeploy( "models/v_357.mdl", "models/p_357.mdl", PYTHON_DRAW, "python", UseDecrement(), pev->body );
+	return DefaultDeploy( "models/v_357.mdl", "models/p_357.mdl", PythonSeq( "draw", PYTHON_DRAW ), "python", UseDecrement(), pev->body );
 }
 
 void CPython::Holster( int skiplocal /* = 0 */ )
@@ -125,7 +208,7 @@ void CPython::Holster( int skiplocal /* = 0 */ )
 
 	m_pPlayer->m_flNextAttack = UTIL_WeaponTimeBase() + 1.0f;
 	m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + UTIL_SharedRandomFloat( m_pPlayer->random_seed, 10.0f, 15.0f );
-	SendWeaponAnim( PYTHON_HOLSTER );
+	SendWeaponAnim( PythonSeq( "holster", PYTHON_HOLSTER ) );
 }
 
 void CPython::SecondaryAttack( void )
@@ -207,7 +290,10 @@ void CPython::PrimaryAttack()
 		m_pPlayer->SetSuitUpdate( "!HEV_AMO0", FALSE, 0 );
 
 	m_flNextPrimaryAttack = 0.75f;
-	m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + UTIL_SharedRandomFloat( m_pPlayer->random_seed, 10.0f, 15.0f );
+	if( PythonIsAiming( m_pPlayer ) )
+		m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 0.60f;
+	else
+		m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + UTIL_SharedRandomFloat( m_pPlayer->random_seed, 10.0f, 15.0f );
 }
 
 void CPython::Reload( void )
@@ -227,7 +313,7 @@ void CPython::Reload( void )
 #else
 	bUseScope = g_pGameRules->IsMultiplayer();
 #endif
-	if( DefaultReload( PYTHON_MAX_CLIP, PYTHON_RELOAD, 2.0f, bUseScope ) )
+	if( DefaultReload( PYTHON_MAX_CLIP, PythonSeq( "reload", PYTHON_RELOAD ), 2.0f, bUseScope ) )
 	{
 		m_flSoundDelay = 1.5f;
 	}
@@ -239,7 +325,6 @@ void CPython::WeaponIdle( void )
 
 	m_pPlayer->GetAutoaimVector( AUTOAIM_10DEGREES );
 
-	// ALERT( at_console, "%.2f\n", gpGlobals->time - m_flSoundDelay );
 	if( m_flSoundDelay != 0 && m_flSoundDelay <= UTIL_WeaponTimeBase() )
 	{
 		EMIT_SOUND( ENT( m_pPlayer->pev ), CHAN_WEAPON, "weapons/357_reload1.wav", RANDOM_FLOAT( 0.8f, 0.9f ), ATTN_NORM );
@@ -250,28 +335,36 @@ void CPython::WeaponIdle( void )
 		return;
 
 	int iAnim;
-	float flRand = UTIL_SharedRandomFloat( m_pPlayer->random_seed, 0.0f, 1.0f );
-	if( flRand <= 0.5f )
+	if( PythonIsAiming( m_pPlayer ) )
 	{
-		iAnim = PYTHON_IDLE1;
-		m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + ( 70.0f / 30.0f );
-	}
-	else if( flRand <= 0.7f )
-	{
-		iAnim = PYTHON_IDLE2;
-		m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + ( 60.0f / 30.0f );
-	}
-	else if( flRand <= 0.9f )
-	{
-		iAnim = PYTHON_IDLE3;
-		m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + ( 88.0f / 30.0f );
+		iAnim = PythonSeq( "ironsight", 12 );
+		m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 0.50f;
 	}
 	else
 	{
-		iAnim = PYTHON_FIDGET;
-		m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + ( 170.0f / 30.0f );
+		float flRand = UTIL_SharedRandomFloat( m_pPlayer->random_seed, 0.0f, 1.0f );
+		if( flRand <= 0.5f )
+		{
+			iAnim = PythonSeq( "idle1", PYTHON_IDLE1 );
+			m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + ( 70.0f / 30.0f );
+		}
+		else if( flRand <= 0.7f )
+		{
+			iAnim = PythonSeq( "idle2", PYTHON_IDLE2 );
+			m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + ( 60.0f / 30.0f );
+		}
+		else if( flRand <= 0.9f )
+		{
+			iAnim = PythonSeq( "idle3", PYTHON_IDLE3 );
+			m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + ( 88.0f / 30.0f );
+		}
+		else
+		{
+			iAnim = PythonSeq( "fidget", PYTHON_FIDGET );
+			m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + ( 170.0f / 30.0f );
+		}
 	}
-	
+
 	int bUseScope = FALSE;
 #if CLIENT_DLL
 	bUseScope = bIsMultiplayer();

@@ -101,7 +101,7 @@ static float CrowbarSeqDuration( int iSeq, float flFallback )
 #endif
 }
 
-// Orden exacto de secuencias en v_crowbar.qc (0..19)
+// Orden exacto de secuencias en tu v_crowbar.mdl (0..18)
 enum crowbar_e
 {
 	CROWBAR_IDLE = 0,          // 0: idle1
@@ -116,14 +116,13 @@ enum crowbar_e
 	CROWBAR_CONTRATTACK,       // 9: contrattack
 	CROWBAR_SATTACKHIT,        // 10: sattackhit
 	CROWBAR_SATTACKMISS,       // 11: sattackmiss
-	CROWBAR_SATTACKCHARGE1,    // 12: sattackcharge_1
-	CROWBAR_IDLE2,             // 13: idle2
-	CROWBAR_SATTACKCHARGEIDLE, // 14: sattackchargeidle
-	CROWBAR_SATTACKCHARGE2,    // 15: sattackcharge_2
-	CROWBAR_IDLE3,             // 16: idle3
-	CROWBAR_RUN1,              // 17: run1
-	CROWBAR_RUNSTART,          // 18: runstart
-	CROWBAR_RUNNED             // 19: runned
+	CROWBAR_IDLE2,             // 12: idle2
+	CROWBAR_SCHARGEATTACKLOOP, // 13: schargeattackloop
+	CROWBAR_SATTACKCHARGE,     // 14: sattackcharge
+	CROWBAR_IDLE3,             // 15: idle3
+	CROWBAR_RUN1,              // 16: run1
+	CROWBAR_RUNSTART,          // 17: runstart
+	CROWBAR_RUNEND             // 18: runend
 };
 
 void CCrowbar::Spawn()
@@ -271,6 +270,7 @@ void CCrowbar::PrimaryAttack()
 	{
 		m_flChargeStart = 0;
 		m_iChargeState = 0;
+		m_flChargeAnimEnd = 0;
 #if !CLIENT_DLL
 		STOP_SOUND( ENT(m_pPlayer->pev), CHAN_VOICE, "weapons/Crowbar/subulawa.wav" );
 #endif
@@ -278,6 +278,7 @@ void CCrowbar::PrimaryAttack()
 
 	// Si estaba corriendo con +supercorrer, interrumpe limpio para golpear
 	m_iRunState = 0;
+	m_flRunStateTime = 0;
 
 	if( !Swing( 1 ) )
 	{
@@ -335,6 +336,8 @@ int CCrowbar::Swing( int fFirst )
 		if( fFirst )
 		{
 			// miss
+			m_iRunState = 0;
+			m_flRunStateTime = 0;
 			m_flNextPrimaryAttack = GetNextAttackDelay( 0.5 );
 			m_flAttackAnimEnd = gpGlobals->time + 0.50f;
 			m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 0.55f;
@@ -343,7 +346,10 @@ int CCrowbar::Swing( int fFirst )
 	}
 	else
 	{
-		switch( ( ( m_iSwing++ ) % 2 ) + 1 )
+		m_iRunState = 0;
+		m_flRunStateTime = 0;
+
+		switch( ( m_iSwing++ ) % 3 )
 		{
 		case 0:
 			SendWeaponAnim( CROWBAR_ATTACK1HIT );
@@ -462,21 +468,23 @@ void CCrowbar::SecondaryAttack( void )
 		return;
 
 	m_iRunState = 0;
+	m_flRunStateTime = 0;
+	m_flAttackAnimEnd = 0;
 
 	if ( m_flChargeStart == 0 )
 	{
 		m_flChargeStart = gpGlobals->time;
 		m_iChargeState = 1;
-		m_flChargeAnimEnd = gpGlobals->time + CrowbarSeqDuration( CROWBAR_SATTACKCHARGE1, 0.50f );
+		m_flChargeAnimEnd = gpGlobals->time + CrowbarSeqDuration( CROWBAR_SATTACKCHARGE, 0.50f );
 #if !CLIENT_DLL
 		EMIT_SOUND( ENT(m_pPlayer->pev), CHAN_VOICE, "weapons/Crowbar/subulawa.wav", 1.0, ATTN_NORM );
 #endif
-		SendWeaponAnim( CROWBAR_SATTACKCHARGE1 );
+		SendWeaponAnim( CROWBAR_SATTACKCHARGE );
 	}
 	else if ( m_iChargeState == 1 && gpGlobals->time >= m_flChargeAnimEnd )
 	{
 		m_iChargeState = 2;
-		SendWeaponAnim( CROWBAR_SATTACKCHARGEIDLE );
+		SendWeaponAnim( CROWBAR_SCHARGEATTACKLOOP );
 	}
 
 	m_flNextPrimaryAttack = UTIL_WeaponTimeBase() + 0.1f;
@@ -582,8 +590,8 @@ void CCrowbar::WeaponIdle( void )
 	if ( gpGlobals->time < m_flAttackAnimEnd )
 		return;
 
-	// 2. Animaciones de +supercorrer (runstart -> run1 -> runned)
-	bool bRunningNow = ( CrowbarIsSprinting( m_pPlayer ) && m_pPlayer->pev->velocity.Length2D() > 200.0f );
+	// 2. Animaciones de +supercorrer (runstart -> run1 -> runend)
+	bool bRunningNow = ( CrowbarIsSprinting( m_pPlayer ) && m_pPlayer->pev->velocity.Length2D() > 180.0f );
 
 	if ( bRunningNow )
 	{
@@ -591,7 +599,7 @@ void CCrowbar::WeaponIdle( void )
 		{
 			SendWeaponAnim( CROWBAR_RUNSTART );
 			m_iRunState = 1;
-			m_flRunStateTime = gpGlobals->time + CrowbarSeqDuration( CROWBAR_RUNSTART, 0.40f );
+			m_flRunStateTime = gpGlobals->time + CrowbarSeqDuration( CROWBAR_RUNSTART, 0.35f );
 			m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 10.0f;
 		}
 		else if ( m_iRunState == 1 && gpGlobals->time >= m_flRunStateTime )
@@ -606,9 +614,9 @@ void CCrowbar::WeaponIdle( void )
 	{
 		if ( m_iRunState == 1 || m_iRunState == 2 )
 		{
-			SendWeaponAnim( CROWBAR_RUNNED );
+			SendWeaponAnim( CROWBAR_RUNEND );
 			m_iRunState = 3;
-			m_flRunStateTime = gpGlobals->time + CrowbarSeqDuration( CROWBAR_RUNNED, 0.40f );
+			m_flRunStateTime = gpGlobals->time + CrowbarSeqDuration( CROWBAR_RUNEND, 0.35f );
 			m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 10.0f;
 			return;
 		}

@@ -96,12 +96,14 @@ static void ClearPendingSwitch( CBasePlayer *pPlayer )
 // ---------------------------------------------------------------------------
 #define SPRINT_SPEED_SUIT          450.0f
 #define SPRINT_SPEED_NOSUIT        335.0f
+#define AIM_WALK_SPEED             250.0f  // velocidad normal fija al apuntar (ni lento ni sprint)
 #define SPRINT_ARMOR_DRAIN_RATE    3.0f    // armadura gastada por segundo al correr
 #define REGEN_HEALTH_THRESHOLD     0.30f   // activa regeneracion si vida < 30% (75 de 250)
 #define REGEN_DAMAGE_DELAY         4.0f    // espera 4 seg sin recibir dano
 #define REGEN_TICK_INTERVAL        0.85f   // +1 HP cada 0.85 seg (poquito a poquito)
 
 static BOOL  g_bPlayerSprinting[33];
+static BOOL  g_bPlayerAiming[33];
 static BOOL  g_bPlayerRegening[33];
 static float g_flSprintArmorCarry[33];
 static float g_flPlayerNextBreathe[33];
@@ -117,6 +119,9 @@ void Player_SetSprinting( CBasePlayer *pPlayer, BOOL bSprinting )
 		return;
 
 	int slot = PendingSwitchSlot( pPlayer );
+	if( bSprinting && g_bPlayerAiming[slot] )
+		g_bPlayerAiming[slot] = FALSE;
+
 	g_bPlayerSprinting[slot] = bSprinting;
 	if( bSprinting )
 		g_flSprintLastTick[slot] = gpGlobals->time;
@@ -129,6 +134,37 @@ BOOL Player_IsSprinting( CBasePlayer *pPlayer )
 		return FALSE;
 
 	return g_bPlayerSprinting[ PendingSwitchSlot( pPlayer ) ];
+}
+void Player_SetAiming( CBasePlayer *pPlayer, BOOL bAiming )
+{
+	if( !pPlayer )
+		return;
+
+	int slot = PendingSwitchSlot( pPlayer );
+	g_bPlayerAiming[slot] = bAiming;
+	if( bAiming )
+	{
+		g_bPlayerSprinting[slot] = FALSE;
+		pPlayer->pev->maxspeed = AIM_WALK_SPEED;
+	}
+	else if( !g_bPlayerSprinting[slot] )
+	{
+		pPlayer->pev->maxspeed = 0.0f;
+	}
+
+	if( pPlayer->m_pActiveItem && pPlayer->m_pActiveItem->m_iId == WEAPON_PYTHON )
+	{
+		CBasePlayerWeapon *pWeap = (CBasePlayerWeapon *)pPlayer->m_pActiveItem->GetWeaponPtr();
+		if( pWeap && !pWeap->m_fInReload && pWeap->m_flNextPrimaryAttack <= UTIL_WeaponTimeBase() )
+			pWeap->m_flTimeWeaponIdle = UTIL_WeaponTimeBase();
+	}
+}
+BOOL Player_IsAiming( CBasePlayer *pPlayer )
+{
+	if( !pPlayer )
+		return FALSE;
+
+	return g_bPlayerAiming[ PendingSwitchSlot( pPlayer ) ];
 }
 
 // ---------------------------------------------------------------------------
@@ -562,6 +598,7 @@ static void ResetSprintAndRegen( CBasePlayer *pPlayer )
 
 	int slot = PendingSwitchSlot( pPlayer );
 	g_bPlayerSprinting[slot] = FALSE;
+	g_bPlayerAiming[slot] = FALSE;
 	g_bPlayerRegening[slot] = FALSE;
 	g_flSprintArmorCarry[slot] = 0.0f;
 	g_flSprintLastTick[slot] = gpGlobals->time;
@@ -672,8 +709,13 @@ static void UpdateSprintAndRegen( CBasePlayer *pPlayer )
 
 	UpdateCounterAttack( pPlayer );
 
-	// 1. Control de velocidad y gasto de bateria HEV al usar +supercorrer
-	if( g_bPlayerSprinting[slot] )
+	// 1. Control de velocidad al apuntar (iron sight) y gasto de bateria HEV al usar +supercorrer
+	if( g_bPlayerAiming[slot] )
+	{
+		g_bPlayerSprinting[slot] = FALSE;
+		pPlayer->pev->maxspeed = AIM_WALK_SPEED;
+	}
+	else if( g_bPlayerSprinting[slot] )
 	{
 		BOOL bHasSuit = ( pPlayer->pev->weapons & ( 1 << WEAPON_SUIT ) ) ? TRUE : FALSE;
 
@@ -4102,6 +4144,7 @@ int CBasePlayer::Restore( CRestore &restore )
 
 int slot = PendingSwitchSlot( this );
 	g_bPlayerSprinting[slot] = FALSE;
+	g_bPlayerAiming[slot] = FALSE;
 	g_bPlayerRegening[slot] = FALSE;
 	g_flSprintArmorCarry[slot] = 0.0f;
 	g_flSprintLastTick[slot] = gpGlobals->time;

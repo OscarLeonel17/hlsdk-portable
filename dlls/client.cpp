@@ -53,6 +53,7 @@ extern int g_teamplay;
 void LinkUserMessages( void );
 
 extern void Player_SetSprinting( CBasePlayer *pPlayer, BOOL bSprinting );
+extern void Player_SetAiming( CBasePlayer *pPlayer, BOOL bAiming );
 extern void Player_OnCheckpointRespawn( CBasePlayer *pPlayer );
 extern void Player_DoCounterAttack( CBasePlayer *pPlayer );
 extern void Player_ActivateShield( CBasePlayer *pPlayer );
@@ -607,6 +608,15 @@ void ClientCommand( edict_t *pEntity )
 		{
 			BOOL bSprint = ( CMD_ARGC() > 1 && atoi( CMD_ARGV( 1 ) ) != 0 ) ? TRUE : FALSE;
 			Player_SetSprinting( pPlayer, bSprint );
+		}
+	}
+	else if( FStrEq( pcmd, "_sv_aim" ) )
+	{
+		CBasePlayer *pPlayer = GetClassPtr( (CBasePlayer *)pev );
+		if( pPlayer )
+		{
+			BOOL bAim = ( CMD_ARGC() > 1 && atoi( CMD_ARGV( 1 ) ) != 0 ) ? TRUE : FALSE;
+			Player_SetAiming( pPlayer, bAim );
 		}
 	}
 	else if( FStrEq( pcmd, "_checkpoint_respawn" ) )
