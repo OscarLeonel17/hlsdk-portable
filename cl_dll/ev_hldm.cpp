@@ -41,6 +41,8 @@ extern engine_studio_api_t IEngineStudio;
 static int g_tracerCount[32];
 
 extern "C" char PM_FindTextureType( char *name );
+extern "C" int CL_IsIronSightAiming( void );
+extern "C" int CL_FindViewModelSequence( const char *pszName );
 
 void V_PunchAxis( int axis, float punch );
 void VectorAngles( const float *forward, float *angles );
@@ -747,7 +749,14 @@ void EV_FirePython( event_args_t *args )
 
 		// Add muzzle flash to current weapon model
 		EV_MuzzleFlash();
-		gEngfuncs.pEventAPI->EV_WeaponAnimation( PYTHON_FIRE1, multiplayer ? 1 : 0 );
+		int iPythonFire = PYTHON_FIRE1;
+		if( CL_IsIronSightAiming() )
+		{
+			int iAimFire = CL_FindViewModelSequence( "ironsightfire" );
+			if( iAimFire >= 0 )
+				iPythonFire = iAimFire;
+		}
+		gEngfuncs.pEventAPI->EV_WeaponAnimation( iPythonFire, multiplayer ? 1 : 0 );
 
 		V_PunchAxis( 0, -10.0 );
 	}
