@@ -626,6 +626,8 @@ static float g_flTPAnimEnd[33];
 static float g_flTPJumpGraceUntil[33];
 static BOOL  g_bTPLeftGround[33];
 
+static float Player_GetModelSeqDuration( const char *szModel, int iSeq, float flFallback );
+
 static void Player_ResetKickAndTP( CBasePlayer *pPlayer )
 {
 	if( !pPlayer )
