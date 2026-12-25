@@ -639,6 +639,9 @@ public:
 
 	void PrimaryAttack( void );
 	void SecondaryAttack( void );
+#if !CLIENT_DLL
+	void TertiaryAttack( void );
+#endif
 	BOOL Deploy( );
 	void Reload( void );
 	void WeaponIdle( void );

@@ -8,7 +8,7 @@
 *
 *   Use, distribution, and modification of this source code and/or resulting
 *   object code is restricted to non-commercial enhancements to products from
-*   Valve LLC.  All other use, distribution, or modification is prohibited
+*   Valve LLC.  All other use, distribution, and modification is prohibited
 *   without written permission from Valve LLC.
 *
 ****/
@@ -42,6 +42,145 @@ enum shotgun_e
 
 LINK_ENTITY_TO_CLASS( weapon_shotgun, CShotgun )
 
+#if !CLIENT_DLL
+static int g_iShotgunFireSprite = 0;
+static int g_iShotgunExplodeSprite = 0;
+static int g_iShotgunSmokeSprite = 0;
+
+static void Shotgun_SpawnSprite( const Vector &vecPos, int iSprite, int iScale, int iBright )
+{
+	if( iSprite <= 0 )
+		return;
+
+	MESSAGE_BEGIN( MSG_PVS, SVC_TEMPENTITY, vecPos );
+		WRITE_BYTE( TE_SPRITE );
+		WRITE_COORD( vecPos.x );
+		WRITE_COORD( vecPos.y );
+		WRITE_COORD( vecPos.z );
+		WRITE_SHORT( iSprite );
+		WRITE_BYTE( iScale );
+		WRITE_BYTE( iBright );
+	MESSAGE_END();
+}
+
+static void Shotgun_SpawnFireBurst( CBaseEntity *pVictim )
+{
+	if( !pVictim || g_iShotgunExplodeSprite <= 0 )
+		return;
+
+	Vector vecMin = pVictim->pev->absmin;
+	Vector vecMax = pVictim->pev->absmax;
+	float flH = vecMax.z - vecMin.z;
+	Vector vecChest( ( vecMin.x + vecMax.x ) * 0.5f, ( vecMin.y + vecMax.y ) * 0.5f, vecMin.z + flH * 0.55f );
+
+	Shotgun_SpawnSprite( vecChest, g_iShotgunExplodeSprite, 11, 240 );
+}
+
+class CShotgunBurn : public CBaseEntity
+{
+public:
+	void Spawn( void )
+	{
+		pev->movetype = MOVETYPE_NONE;
+		pev->solid = SOLID_NOT;
+		m_flEndTime = gpGlobals->time + 4.0f;
+		SetThink( &CShotgunBurn::BurnThink );
+		pev->nextthink = gpGlobals->time + 0.1f;
+	}
+
+	int ObjectCaps( void ) { return FCAP_DONT_SAVE; }
+
+	void EXPORT BurnThink( void )
+	{
+		CBaseEntity *pVictim = (CBaseEntity *)m_hTarget;
+		if( !pVictim || !pVictim->IsAlive() || gpGlobals->time >= m_flEndTime )
+		{
+			UTIL_Remove( this );
+			return;
+		}
+
+		CBaseEntity *pAttacker = (CBaseEntity *)m_hAttacker;
+		Vector vecMin = pVictim->pev->absmin;
+		Vector vecMax = pVictim->pev->absmax;
+		float flH = vecMax.z - vecMin.z;
+		float flMidX = ( vecMin.x + vecMax.x ) * 0.5f;
+		float flMidY = ( vecMin.y + vecMax.y ) * 0.5f;
+
+		Vector vecChest( flMidX, flMidY, vecMin.z + flH * 0.55f );
+		Vector vecUpper( flMidX + RANDOM_FLOAT( -8.0f, 8.0f ), flMidY + RANDOM_FLOAT( -8.0f, 8.0f ), vecMin.z + flH * 0.80f );
+		Vector vecHead ( flMidX, flMidY, vecMin.z + flH * 0.95f );
+
+		pVictim->TakeDamage( pAttacker ? pAttacker->pev : pev, pAttacker ? pAttacker->pev : pev, 6.0f, DMG_BURN | DMG_NEVERGIB );
+
+		// Llamas en pecho/torso y hombros/cabeza
+		Shotgun_SpawnSprite( vecChest, g_iShotgunFireSprite, 8, 220 );
+		Shotgun_SpawnSprite( vecUpper, g_iShotgunFireSprite, 6, 210 );
+
+		// Humo saliendo arriba de la cabeza
+		if( g_iShotgunSmokeSprite > 0 )
+		{
+			MESSAGE_BEGIN( MSG_PVS, SVC_TEMPENTITY, vecHead );
+				WRITE_BYTE( TE_SMOKE );
+				WRITE_COORD( vecHead.x );
+				WRITE_COORD( vecHead.y );
+				WRITE_COORD( vecHead.z );
+				WRITE_SHORT( g_iShotgunSmokeSprite );
+				WRITE_BYTE( 9 );
+				WRITE_BYTE( 14 );
+			MESSAGE_END();
+		}
+
+		MESSAGE_BEGIN( MSG_PVS, SVC_TEMPENTITY, vecChest );
+			WRITE_BYTE( TE_DLIGHT );
+			WRITE_COORD( vecChest.x );
+			WRITE_COORD( vecChest.y );
+			WRITE_COORD( vecChest.z );
+			WRITE_BYTE( 9 );
+			WRITE_BYTE( 255 );
+			WRITE_BYTE( 120 );
+			WRITE_BYTE( 25 );
+			WRITE_BYTE( 6 );
+			WRITE_BYTE( 0 );
+		MESSAGE_END();
+
+		pev->nextthink = gpGlobals->time + 0.5f;
+	}
+
+	EHANDLE m_hTarget;
+	EHANDLE m_hAttacker;
+	float   m_flEndTime;
+};
+
+LINK_ENTITY_TO_CLASS( env_sgburn, CShotgunBurn )
+
+static void Shotgun_ApplyBurn( CBaseEntity *pVictim, CBasePlayer *pAttacker )
+{
+	if( !pVictim || !pVictim->IsAlive() )
+		return;
+
+	CBaseEntity *pExisting = NULL;
+	while( ( pExisting = UTIL_FindEntityByClassname( pExisting, "env_sgburn" ) ) != NULL )
+	{
+		CShotgunBurn *pBurn = (CShotgunBurn *)pExisting;
+		if( pBurn->m_hTarget.Get() == pVictim->edict() )
+		{
+			pBurn->m_hAttacker = pAttacker;
+			pBurn->m_flEndTime = gpGlobals->time + 4.0f;
+			return;
+		}
+	}
+
+	CShotgunBurn *pBurn = GetClassPtr( (CShotgunBurn *)NULL );
+	if( pBurn )
+	{
+		pBurn->pev->classname = MAKE_STRING( "env_sgburn" );
+		pBurn->m_hTarget = pVictim;
+		pBurn->m_hAttacker = pAttacker;
+		pBurn->Spawn();
+	}
+}
+#endif
+
 void CShotgun::Spawn()
 {
 	Precache();
@@ -74,6 +213,12 @@ void CShotgun::Precache( void )
 	
 	PRECACHE_SOUND( "weapons/357_cock1.wav" ); // gun empty sound
 	PRECACHE_SOUND( "weapons/scock1.wav" );	// cock gun
+#if !CLIENT_DLL
+	PRECACHE_SOUND( "weapons/shotgun/attack3.wav" );
+	g_iShotgunFireSprite    = PRECACHE_MODEL( "sprites/Fuego.spr" );
+	g_iShotgunExplodeSprite = PRECACHE_MODEL( "sprites/FuegoExplode.spr" );
+	g_iShotgunSmokeSprite   = PRECACHE_MODEL( "sprites/steam1.spr" );
+#endif
 
 	m_usSingleFire = PRECACHE_EVENT( 1, "events/shotgun1.sc" );
 	m_usDoubleFire = PRECACHE_EVENT( 1, "events/shotgun2.sc" );
@@ -255,6 +400,139 @@ void CShotgun::SecondaryAttack( void )
 
 	m_fInSpecialReload = 0;
 }
+
+#if !CLIENT_DLL
+void CShotgun::TertiaryAttack( void )
+{
+	if( m_flNextPrimaryAttack > UTIL_WeaponTimeBase() || m_pPlayer->m_flNextAttack > 0.0f )
+		return;
+
+	// No disparar bajo el agua
+	if( m_pPlayer->pev->waterlevel == 3 )
+	{
+		PlayEmptySound();
+		m_flNextPrimaryAttack = GetNextAttackDelay( 0.15f );
+		return;
+	}
+
+	// Requiere 4 cartuchos de los 8
+	if( m_iClip < 4 )
+	{
+		PlayEmptySound();
+		ClientPrint( m_pPlayer->pev, HUD_PRINTCENTER, "Necesitas 4 cartuchos" );
+		m_flNextPrimaryAttack = GetNextAttackDelay( 0.25f );
+		return;
+	}
+
+	m_pPlayer->m_iWeaponVolume = LOUD_GUN_VOLUME;
+	m_pPlayer->m_iWeaponFlash = BRIGHT_GUN_FLASH;
+
+	m_iClip -= 4;
+
+	m_pPlayer->pev->effects = (int)( m_pPlayer->pev->effects ) | EF_MUZZLEFLASH;
+	m_pPlayer->SetAnimation( PLAYER_ATTACK1 );
+
+	UTIL_MakeVectors( m_pPlayer->pev->v_angle );
+	Vector vecSrc = m_pPlayer->GetGunPosition();
+	Vector vecAiming = m_pPlayer->GetAutoaimVector( AUTOAIM_5DEGREES );
+	Vector vecFwd = vecAiming.Normalize();
+
+	// Perdigones normales (decals + spread)
+	Vector vecDir = m_pPlayer->FireBulletsPlayer( 12, vecSrc, vecAiming, VECTOR_CONE_10DEGREES, 2048, BULLET_PLAYER_BUCKSHOT, 0, 0, m_pPlayer->pev, m_pPlayer->random_seed );
+
+	// flags = 0 para que el cliente local reproduzca SHOTGUN_FIRE2 + weapons/dbarrel1.wav
+	PLAYBACK_EVENT_FULL( 0, m_pPlayer->edict(), m_usDoubleFire, 0.0f, g_vecZero, g_vecZero, vecDir.x, vecDir.y, 0, 0, 0, 0 );
+
+	// Sonido extra de habilidad en CHAN_AUTO (no corta dbarrel1.wav ni scock1.wav)
+	EMIT_SOUND_DYN( ENT( m_pPlayer->pev ), CHAN_AUTO, "weapons/shotgun/attack3.wav", 1.0f, ATTN_NORM, 0, PITCH_NORM );
+
+	UTIL_ScreenShake( m_pPlayer->pev->origin, 6.0f, 120.0f, 0.45f, 256.0f );
+	m_pPlayer->pev->punchangle.x -= 6.0f;
+
+	// Onda de impacto + empuje suave + fuego (estilo Brutal HL v3)
+	const float flRange = 340.0f;
+	CBaseEntity *pEnt = NULL;
+	while( ( pEnt = UTIL_FindEntityInSphere( pEnt, vecSrc, flRange ) ) != NULL )
+	{
+		if( pEnt == m_pPlayer || !pEnt->MyMonsterPointer() || !pEnt->IsAlive() )
+			continue;
+
+		// No empujar ni quemar aliados
+		if( m_pPlayer->IRelationship( pEnt ) == R_AL )
+			continue;
+
+		Vector vecTarget = pEnt->Center();
+		Vector vecToTarget = vecTarget - vecSrc;
+		float flDist = vecToTarget.Length();
+		if( flDist < 1.0f || flDist > flRange )
+			continue;
+
+		Vector vecToDir = vecToTarget / flDist;
+		float flDot = DotProduct( vecFwd, vecToDir );
+		if( flDot < 0.72f )
+			continue;
+
+		// Evitar atravesar paredes
+		TraceResult tr;
+		UTIL_TraceLine( vecSrc, vecTarget, ignore_monsters, ENT( m_pPlayer->pev ), &tr );
+		if( tr.flFraction < 1.0f && tr.pHit != pEnt->edict() )
+			continue;
+
+		float flFalloff = 1.0f - ( flDist / flRange );
+		if( flFalloff < 0.0f ) flFalloff = 0.0f;
+
+		// Fuego expansivo en el pecho al impactar (incluso si muere de ese disparo)
+		Shotgun_SpawnFireBurst( pEnt );
+
+		// Cerca y al centro: suficiente dano para bajar 1-2; resto sobrevive y sale empujado
+		float flExtraDmg = ( flDist <= 155.0f && flDot >= 0.88f ) ? 55.0f : ( 12.0f + 13.0f * flFalloff );
+		pEnt->TakeDamage( m_pPlayer->pev, m_pPlayer->pev, flExtraDmg, DMG_BLAST | DMG_BURN );
+
+		if( pEnt->IsAlive() )
+		{
+			// Empuje mas suave que el 2do ataque de palanca (palanca: 950 / 380)
+			float flPush = 220.0f + 180.0f * flFalloff;
+			Vector vecPushDir = vecToDir;
+			vecPushDir.z = 0.0f;
+			if( vecPushDir.Length() > 0.01f )
+				vecPushDir = vecPushDir.Normalize();
+			else
+				vecPushDir = gpGlobals->v_forward;
+
+			pEnt->pev->flags &= ~FL_ONGROUND;
+			pEnt->pev->velocity = pEnt->pev->velocity + vecPushDir * flPush + Vector( 0, 0, 140.0f );
+
+			// Prender en fuego al NPC
+			Shotgun_ApplyBurn( pEnt, m_pPlayer );
+		}
+	}
+
+	if( !m_iClip && m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType] <= 0 )
+		m_pPlayer->SetSuitUpdate( "!HEV_AMO0", FALSE, 0 );
+
+	m_flPumpTime = gpGlobals->time + 0.95f;
+	m_flNextPrimaryAttack = GetNextAttackDelay( 1.5f );
+	m_flNextSecondaryAttack = UTIL_WeaponTimeBase() + 1.5f;
+	if( m_iClip != 0 )
+		m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 6.0f;
+	else
+		m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 1.5f;
+
+	m_fInSpecialReload = 0;
+}
+
+// Dispatcher de habilidades +attack3 (por ahora solo escopeta)
+void Player_DoAttack3( CBasePlayer *pPlayer )
+{
+	if( !pPlayer || !pPlayer->IsAlive() || !pPlayer->m_pActiveItem )
+		return;
+
+	if( pPlayer->m_pActiveItem->m_iId == WEAPON_SHOTGUN )
+	{
+		( (CShotgun *)pPlayer->m_pActiveItem )->TertiaryAttack();
+	}
+}
+#endif
 
 void CShotgun::Reload( void )
 {

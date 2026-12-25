@@ -766,7 +766,7 @@ static void Player_UpdateThirdPersonAnims( CBasePlayer *pPlayer )
 	else if( iState == TP_ANIM_LJ_START )
 	{
 		if( flNow >= g_flTPAnimEnd[slot] )
-			Player_StartTPSeq( pPlayer, TP_ANIM_LJ_LOOP1, "long_jumploop", 10, 4.0f, FALSE );
+			Player_StartTPSeq( pPlayer, TP_ANIM_LJ_LOOP1, "long_jumploop", 10, 2.0f, FALSE );
 	}
 	else if( iState == TP_ANIM_LJ_LOOP1 )
 	{
@@ -781,7 +781,7 @@ static void Player_UpdateThirdPersonAnims( CBasePlayer *pPlayer )
 	else if( iState == TP_ANIM_LJ_LAND1 )
 	{
 		if( flNow >= g_flTPAnimEnd[slot] )
-			Player_StartTPSeq( pPlayer, TP_ANIM_LJ_LOOP2, "long_jumploop2", 11, 5.0f, FALSE );
+			Player_StartTPSeq( pPlayer, TP_ANIM_LJ_LOOP2, "long_jumploop2", 11, 3.0f, FALSE );
 	}
 	else if( iState == TP_ANIM_LJ_LOOP2 )
 	{
@@ -2309,6 +2309,7 @@ void CBasePlayer::Killed( entvars_t *pevAttacker, int iGib )
 	int iDeathSlot = PendingSwitchSlot( this );
 	BOOL bDiedDrowned = g_bDiedDrowned[iDeathSlot];
 	BOOL bWillGib = ( ( pev->health < -40 && iGib != GIB_NEVER ) || iGib == GIB_ALWAYS ) ? TRUE : FALSE;
+	g_bDiedDrowned[iDeathSlot] = FALSE;
 
 	ResetSprintAndRegen( this );
 	g_flShieldCooldownEnd[iDeathSlot] = gpGlobals->time + SHIELD_COOLDOWN;
@@ -2319,14 +2320,14 @@ void CBasePlayer::Killed( entvars_t *pevAttacker, int iGib )
 	// Oculta botones tactiles al morir
 	CLIENT_COMMAND( edict(), "_death_hide_buttons\n" );
 
-	if( bDiedDrowned )
+	if( bDiedDrowned && !bWillGib )
 	{
-		CLIENT_COMMAND( edict(), "_gameover_trigger 3\n" );
+		CLIENT_COMMAND( edict(), "_gameover_drown\n" );
 	}
 	else
 	{
 		EMIT_SOUND( ENT( pev ), CHAN_STREAM, "player/gordon/gameover.wav", 1.0f, ATTN_NONE );
-		CLIENT_COMMAND( edict(), bWillGib ? "_gameover_trigger 2\n" : "_gameover_trigger 1\n" );
+		CLIENT_COMMAND( edict(), bWillGib ? "_gameover_brutal\n" : "_gameover_normal\n" );
 	}
 
 	// Holster weapon immediately, to allow it to cleanup
