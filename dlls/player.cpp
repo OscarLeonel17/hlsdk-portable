@@ -736,7 +736,9 @@ static void Player_UpdateThirdPersonAnims( CBasePlayer *pPlayer )
 	// Aterrizaje final
 	if( iState == TP_ANIM_LAND_FIN )
 	{
-		if( flNow >= g_flTPAnimEnd[slot] )
+		float flSpeed2D = pPlayer->pev->velocity.Length2D();
+		BOOL bCrouching = ( FBitSet( pPlayer->pev->flags, FL_DUCKING ) || ( pPlayer->pev->button & IN_DUCK ) ) ? TRUE : FALSE;
+		if( flNow >= g_flTPAnimEnd[slot] || flSpeed2D > 20.0f || bCrouching )
 			g_iTPAnimState[slot] = TP_ANIM_NONE;
 		return;
 	}
@@ -841,6 +843,10 @@ static BOOL Kick_ApplyHit( CBasePlayer *pPlayer, CBaseEntity *pEnt, const Vector
 		pEnt->pev->velocity = pEnt->pev->velocity + vecFwdFlat * ( bHasBattery ? 240.0f : 160.0f );
 		return TRUE;
 	}
+
+	// No danar NPCs aliados vivos (Barney, cientificos, etc.)
+	if( !bIsDeadCorpse && pEnt->MyMonsterPointer() && pPlayer->IRelationship( pEnt ) == R_AL )
+		return FALSE;
 
 	// Pisotear cuerpos y bichos chicos (headcrab) con kickdown -> reventar
 	if( bKickDown && ( bIsDeadCorpse || FClassnameIs( pEnt->pev, "monster_headcrab" ) || FClassnameIs( pEnt->pev, "monster_babycrab" ) ) )
@@ -1006,15 +1012,17 @@ void Player_DoKick( CBasePlayer *pPlayer )
 		}
 	}
 
-	// 2. Golpe en cono frontal (NO depende de la mira, nunca atras)
+	// 2. Golpe en cono frontal cerrado (sin pegar de lejos ni muy de costado)
 	CBaseEntity *pHitList[16];
 	int iHitCount = 0;
 
 	Vector vecSearchCenter = bKickDown
-		? ( vecPlayerOrg + vecFwdFlat * 22.0f + Vector( 0, 0, -18.0f ) )
-		: ( vecEye + vecFwdFlat * 40.0f );
-	float flRadius = bKickDown ? 80.0f : 95.0f;
-	float flMinDot = bKickDown ? -0.05f : 0.25f;
+		? ( vecPlayerOrg + vecFwdFlat * 16.0f + Vector( 0, 0, -14.0f ) )
+		: ( vecPlayerOrg + vecFwdFlat * 32.0f + Vector( 0, 0, 20.0f ) );
+	float flRadius    = bKickDown ? 60.0f : 56.0f;
+	float flMinDot    = bKickDown ? 0.10f : 0.62f;
+	float flMaxDist2D = bKickDown ? 62.0f : 72.0f;
+	float flMaxZDiff  = bKickDown ? 64.0f : 58.0f;
 
 	CBaseEntity *pEnt = NULL;
 	while( ( pEnt = UTIL_FindEntityInSphere( pEnt, vecSearchCenter, flRadius ) ) != NULL )
@@ -1023,10 +1031,22 @@ void Player_DoKick( CBasePlayer *pPlayer )
 			continue;
 
 		Vector vecEntPos = pEnt->Center();
+		if( fabs( vecEntPos.z - vecPlayerOrg.z ) > flMaxZDiff )
+			continue;
+
 		Vector vecToEnt = Vector( vecEntPos.x - vecPlayerOrg.x, vecEntPos.y - vecPlayerOrg.y, 0.0f );
 		float flDist2D = vecToEnt.Length();
+		if( flDist2D > flMaxDist2D )
+			continue;
+
 		float flDot = ( flDist2D > 0.001f ) ? DotProduct( vecToEnt / flDist2D, vecFwdFlat ) : 1.0f;
 		if( flDot < flMinDot )
+			continue;
+
+		// No patear enemigos detras de una pared
+		TraceResult trLOS;
+		UTIL_TraceLine( vecEye, vecEntPos, ignore_monsters, pPlayer->edict(), &trLOS );
+		if( trLOS.flFraction < 0.99f && trLOS.pHit != pEnt->edict() )
 			continue;
 
 		if( Kick_AlreadyHit( pEnt, pHitList, &iHitCount ) )
@@ -1038,7 +1058,7 @@ void Player_DoKick( CBasePlayer *pPlayer )
 
 	// 3. Trazo corto adelante para puertas/rejillas/alcantarillas grandes cuyo centro este lejos
 	TraceResult tr;
-	Vector vecTraceEnd = vecEye + ( bKickDown ? vecFwdAim : vecFwdFlat ) * 72.0f;
+	Vector vecTraceEnd = vecEye + ( bKickDown ? vecFwdAim : vecFwdFlat ) * ( bKickDown ? 66.0f : 62.0f );
 	UTIL_TraceLine( vecEye, vecTraceEnd, dont_ignore_monsters, pPlayer->edict(), &tr );
 	if( tr.flFraction < 1.0f && !FNullEnt( tr.pHit ) )
 	{
@@ -1050,13 +1070,26 @@ void Player_DoKick( CBasePlayer *pPlayer )
 		}
 	}
 
-	// 4. Sonidos (CHAN_AUTO para no cortar respiracion ni corazon latiendo)
+	// 4. Sacudida de camara + impacto visual + sonidos (CHAN_AUTO para no cortar respiracion ni corazon)
 	if( bCountered )
+	{
+		UTIL_ScreenShake( vecPlayerOrg, 12.5f, 165.0f, 0.38f, 160.0f );
+		pPlayer->pev->punchangle.x -= 6.5f;
+		pPlayer->pev->punchangle.z += RANDOM_FLOAT( -3.5f, 3.5f );
+		UTIL_ScreenFade( pPlayer, Vector( 255, 255, 255 ), 0.14f, 0.0f, 75, FFADE_IN );
 		EMIT_SOUND( ENT( pPlayer->pev ), CHAN_AUTO, "player/gordon/kickcounter.wav", 1.0f, ATTN_NORM );
+	}
 	else if( bHitSomething )
+	{
+		UTIL_ScreenShake( vecPlayerOrg, bHasBattery ? 10.0f : 6.5f, 130.0f, 0.30f, 128.0f );
+		pPlayer->pev->punchangle.x += bKickDown ? 5.5f : -4.8f;
+		pPlayer->pev->punchangle.z += RANDOM_FLOAT( -2.8f, 2.8f );
 		EMIT_SOUND( ENT( pPlayer->pev ), CHAN_AUTO, bHasBattery ? "player/gordon/kickhitbatery.wav" : "player/gordon/kickhit.wav", 1.0f, ATTN_NORM );
+	}
 	else
+	{
 		EMIT_SOUND( ENT( pPlayer->pev ), CHAN_AUTO, bHasBattery ? "player/gordon/kickmissbatery.wav" : "player/gordon/kickmiss.wav", 1.0f, ATTN_NORM );
+	}
 }
 
 static void ResetSprintAndRegen( CBasePlayer *pPlayer )
