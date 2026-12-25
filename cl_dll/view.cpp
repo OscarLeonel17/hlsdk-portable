@@ -203,6 +203,8 @@ static float g_flCurrentFOV = 100.0f;
 static float g_flAimBlend = 0.0f;
 static bool g_bContraCancelLockPending = false;
 static float g_flContraCancelLockUntil = 0.0f;
+static bool g_bContraForceSeq = false;
+static bool g_bCustomViewAnimActive = false;
 
 // Camara sobre el hombro: lo lee in_camera.cpp (CL_CameraOffset)
 float g_flTPAimBlend = 0.0f;
@@ -367,6 +369,7 @@ void Cmd_SprintStop( void )
 void Cmd_ContraCancelAim( void )
 {
 	g_bContraCancelLockPending = true;
+	g_bContraForceSeq = true;
 	if ( g_bAiming )
 		V_SetAiming( false, true );
 }
@@ -485,7 +488,7 @@ static float V_GetSeqPlayDuration( studiohdr_t *pstudiohdr, int iSeq, float flFa
 	if ( pseq->fps > 0.0f && pseq->numframes > 1 )
 	{
 		float flFrame = 1.0f / pseq->fps;
-		float flMargin = ( flFrame > 0.035f ) ? flFrame : 0.035f;
+		float flMargin = ( flFrame * 1.25f > 0.035f ) ? ( flFrame * 1.25f ) : 0.035f;
 		float flDur = (float)( pseq->numframes - 1 ) / pseq->fps - flMargin;
 		return ( flDur > 0.05f ) ? flDur : 0.05f;
 	}
@@ -499,6 +502,10 @@ static void V_PlayViewAnim( cl_entity_t *view, int iSeq, float flTime )
 	view->curstate.frame = 0.0f;
 	view->curstate.animtime = flTime;
 	view->curstate.framerate = 1.0f;
+	view->latched.prevsequence = iSeq;
+	view->latched.prevframe = 0.0f;
+	view->latched.prevanimtime = flTime;
+	view->latched.sequencetime = 0.0f;
 }
 
 static bool V_IsSeqLooping( studiohdr_t *pstudiohdr, int iSeq )
@@ -507,6 +514,11 @@ static bool V_IsSeqLooping( studiohdr_t *pstudiohdr, int iSeq )
 		return false;
 	mstudioseqdesc_t *pseq = (mstudioseqdesc_t *)( (byte *)pstudiohdr + pstudiohdr->seqindex ) + iSeq;
 	return ( pseq->flags & STUDIO_LOOPING ) != 0;
+}
+
+extern "C" int CL_IsCustomViewAnimActive( void )
+{
+	return ( g_bCustomViewAnimActive || g_bContraCancelLockPending || g_bContraForceSeq ) ? 1 : 0;
 }
 
 extern "C" int CL_IsIronSightAiming( void )
@@ -557,6 +569,8 @@ static void V_UpdateViewModelAnims( struct ref_params_s *pparams, cl_entity_t *v
 		s_flFireEnd = 0.0f;
 		g_bContraCancelLockPending = false;
 		g_flContraCancelLockUntil = 0.0f;
+		g_bContraForceSeq = false;
+		g_bCustomViewAnimActive = false;
 	}
 	s_flLastTime = pparams->time;
 
@@ -570,6 +584,8 @@ static void V_UpdateViewModelAnims( struct ref_params_s *pparams, cl_entity_t *v
 
 	if ( !view || !view->model || !szVMName || !szVMName[0] || bDrownCam || bDeathCam || pparams->health <= 0 )
 	{
+		g_bContraForceSeq = false;
+		g_bCustomViewAnimActive = false;
 		s_iRunState = 0;
 		s_flRunStateEnd = 0.0f;
 		s_flRunAnimStart = 0.0f;
@@ -582,10 +598,17 @@ static void V_UpdateViewModelAnims( struct ref_params_s *pparams, cl_entity_t *v
 		return;
 	}
 
-	// La palanca se controla en dlls/crowbar.cpp (aqui tambien ya termino el cambio de contraataque)
+	// La palanca se controla en dlls/crowbar.cpp (aqui tambien aseguramos la animacion de contraataque)
 	if ( strstr( szVMName, "crowbar" ) )
 	{
 		g_flContraCancelLockUntil = 0.0f;
+		g_bCustomViewAnimActive = false;
+		if ( g_bContraForceSeq )
+		{
+			g_bContraForceSeq = false;
+			if ( view->curstate.sequence != 9 )
+				V_PlayViewAnim( view, 9, pparams->time );
+		}
 		s_szLastModel[0] = 0;
 		s_iRunState = 0;
 		s_flRunStateEnd = 0.0f;
@@ -602,6 +625,7 @@ static void V_UpdateViewModelAnims( struct ref_params_s *pparams, cl_entity_t *v
 	// Si se cancelo la mira por +contrattack, no sobrescribir la animacion de contraataque
 	if ( pparams->time < g_flContraCancelLockUntil )
 	{
+		g_bCustomViewAnimActive = true;
 		s_iRunState = 0;
 		s_flRunStateEnd = 0.0f;
 		s_flRunAnimStart = 0.0f;
@@ -613,6 +637,8 @@ static void V_UpdateViewModelAnims( struct ref_params_s *pparams, cl_entity_t *v
 		s_flFireEnd = 0.0f;
 		return;
 	}
+	g_bContraForceSeq = false;
+	g_bCustomViewAnimActive = false;
 
 	// Al cambiar de arma, deja correr su Deploy() limpio
 	if ( strcmp( szVMName, s_szLastModel ) != 0 )
@@ -678,6 +704,8 @@ static void V_UpdateViewModelAnims( struct ref_params_s *pparams, cl_entity_t *v
 	int iSafeIdle = ( iIdle1 >= 0 ) ? iIdle1 : ( ( s_iLastIdleSeq >= 0 && s_iLastIdleSeq < pstudiohdr->numseq ) ? s_iLastIdleSeq : 0 );
 
 	// --- 1. Revolver (.357): 2 brazos al apuntar (ironsight / ironsightfire) ---
+	if ( bIsPython && iIronIdle >= 0 && ( g_bAiming || bCurIsIronFire ) )
+		g_bCustomViewAnimActive = true;
 	if ( bIsPython && iIronIdle >= 0 )
 	{
 		if ( bCurIsIronFire )
@@ -807,6 +835,9 @@ static void V_UpdateViewModelAnims( struct ref_params_s *pparams, cl_entity_t *v
 				// Mantiene runstart sin reiniciar ni parpadear si llego un idle del servidor
 				view->curstate.sequence = iRunStart;
 				view->curstate.animtime = s_flRunAnimStart;
+				view->curstate.framerate = 1.0f;
+				view->latched.prevsequence = iRunStart;
+				view->latched.sequencetime = 0.0f;
 			}
 		}
 		else if ( s_iRunState == 2 )
@@ -849,6 +880,9 @@ static void V_UpdateViewModelAnims( struct ref_params_s *pparams, cl_entity_t *v
 				// Evita que un idle del servidor interrumpa runend con 1 frame raro
 				view->curstate.sequence = iRunEnd;
 				view->curstate.animtime = s_flRunAnimStart;
+				view->curstate.framerate = 1.0f;
+				view->latched.prevsequence = iRunEnd;
+				view->latched.sequencetime = 0.0f;
 			}
 		}
 		else if ( bCurIsRun )
@@ -856,6 +890,8 @@ static void V_UpdateViewModelAnims( struct ref_params_s *pparams, cl_entity_t *v
 			V_PlayViewAnim( view, iSafeIdle, pparams->time );
 		}
 	}
+
+	g_bCustomViewAnimActive = ( s_iRunState != 0 );
 }
 
 cvar_t	v_iyaw_cycle		= {"v_iyaw_cycle", "2", 0, 2};
