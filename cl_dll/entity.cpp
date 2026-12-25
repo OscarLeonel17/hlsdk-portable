@@ -42,6 +42,22 @@ static cvar_t *cl_firstperson_body_back_offset = NULL;
 static cvar_t *cl_firstperson_body_z = NULL;
 static cvar_t *cl_firstperson_body_turn = NULL;
 
+static int   s_iLegsKickMode = 0;       // 0 = nada, 1 = kick (#77), 2 = kickdown (#78)
+static float s_flLegsKickStart = -10.0f;
+static float s_flLegsKickDur = 1.15f;
+
+void Legs_TriggerKick( int iMode )
+{
+	if( iMode <= 0 )
+	{
+		s_iLegsKickMode = 0;
+		return;
+	}
+	s_iLegsKickMode = ( iMode == 2 ) ? 2 : 1;
+	s_flLegsKickStart = gEngfuncs.GetClientTime();
+	s_flLegsKickDur = -1.0f;
+}
+
 static bool ContainsInsensitive( const char *haystack, const char *needle )
 {
 	if( !haystack || !needle || !needle[0] )
@@ -393,7 +409,7 @@ static void UpdateFirstPersonBody( void )
 
 		float flTurnAmt = cl_firstperson_body_turn ? cl_firstperson_body_turn->value : 0.0f;
 		float flTarget = 0.0f;
-		if( flTurnAmt > 0.0f && s_flSmoothSpeed2D > 40.0f && !s_bInAir )
+		if( flTurnAmt > 0.0f && s_flSmoothSpeed2D > 40.0f && !s_bInAir && s_iLegsKickMode == 0 )
 		{
 			float moveYaw = atan2f( useVelY, useVelX ) * 57.29578f;
 			float rel = AngDiff180( moveYaw - vecViewAngles[1] );
@@ -481,6 +497,11 @@ static void UpdateFirstPersonBody( void )
 	if( seqJump < 0 ) seqJump = FindSequenceByName( mod, "hop" );
 	if( seqJump < 0 ) seqJump = FindSequenceBySub( mod, "jump" );
 
+	int seqKick = FindSequenceByName( mod, "kick" );
+	if( seqKick < 0 ) seqKick = 77;
+	int seqKickDown = FindSequenceByName( mod, "kickdown" );
+	if( seqKickDown < 0 ) seqKickDown = 78;
+
 	int seqSwim = FindSequenceByName( mod, "swim" );
 	if( seqSwim < 0 ) seqSwim = FindSequenceBySub( mod, "swim" );
 	int seqTread = FindSequenceByName( mod, "treadwater" );
@@ -511,7 +532,45 @@ static void UpdateFirstPersonBody( void )
 
 	int targetSeq = seqIdle;
 	bool bIsJumpSeq = false;
-	if( iWaterLevel >= 2 && s_bInAir && ( seqSwim >= 0 || seqTread >= 0 ) )
+	bool bKickActive = false;
+	if( s_iLegsKickMode > 0 )
+	{
+		if( flNow < s_flLegsKickStart )
+			s_flLegsKickStart = flNow;
+
+		int wantKickSeq = ( s_iLegsKickMode == 2 ) ? seqKickDown : seqKick;
+		if( s_flLegsKickDur < 0.0f )
+		{
+			studiohdr_t *phdrKick = (studiohdr_t *)IEngineStudio.Mod_Extradata( mod );
+			if( phdrKick && wantKickSeq >= 0 && wantKickSeq < phdrKick->numseq )
+			{
+				mstudioseqdesc_t *pKickDesc = (mstudioseqdesc_t *)( (byte *)phdrKick + phdrKick->seqindex ) + wantKickSeq;
+				if( pKickDesc->fps > 0.0f && pKickDesc->numframes > 1 )
+					s_flLegsKickDur = (float)( pKickDesc->numframes - 1 ) / pKickDesc->fps;
+				else
+					s_flLegsKickDur = 1.125f;
+			}
+			else
+			{
+				s_flLegsKickDur = 1.125f;
+			}
+		}
+
+		if( ( flNow - s_flLegsKickStart ) >= s_flLegsKickDur )
+			s_iLegsKickMode = 0;
+		else
+		{
+			targetSeq = wantKickSeq;
+			bIsJumpSeq = true;
+			bKickActive = true;
+		}
+	}
+
+	if( bKickActive )
+	{
+		// Mantiene kick / kickdown activo hasta terminar
+	}
+	else if( iWaterLevel >= 2 && s_bInAir && ( seqSwim >= 0 || seqTread >= 0 ) )
 	{
 		// nadando / flotando
 		if( s_flSmoothSpeed2D > 20.0f && seqSwim >= 0 )

@@ -50,6 +50,21 @@ extern "C" {
 void V_DropPunchAngle( float frametime, float *ev_punchangle );
 void VectorAngles( const float *forward, float *angles );
 
+extern void Legs_TriggerKick( int iMode );
+static void Cmd_LegsKick( void )
+{
+	int iMode = 0;
+	if( gEngfuncs.Cmd_Argc() >= 2 )
+	{
+		const char *psz = gEngfuncs.Cmd_Argv( 1 );
+		if( psz[0] == '2' )
+			iMode = 2;
+		else if( psz[0] == '1' )
+			iMode = 1;
+	}
+	Legs_TriggerKick( iMode );
+}
+
 #include "r_studioint.h"
 #include "com_model.h"
 #include "studio.h"
@@ -2806,6 +2821,7 @@ void V_Init( void )
 	gEngfuncs.pfnAddCommand( "_respawncam", Cmd_RespawnCam );
 	gEngfuncs.pfnAddCommand( "_contra_cancel_aim", Cmd_ContraCancelAim );
 	gEngfuncs.pfnAddCommand( "_tp_shoulder_swap", Cmd_TPShoulderSwap );
+	gEngfuncs.pfnAddCommand( "_legs_kick", Cmd_LegsKick );
 	gEngfuncs.pfnAddCommand( "spin180", Cmd_Spin180 );
 	gEngfuncs.pfnAddCommand( "+spin180", Cmd_Spin180 );
 	gEngfuncs.pfnAddCommand( "-spin180", Cmd_Spin180Up );
