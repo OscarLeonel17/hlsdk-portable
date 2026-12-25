@@ -34,6 +34,7 @@
 
 extern globalvars_t *gpGlobals;
 extern int g_iUser1;
+extern "C" int CL_IsCustomViewAnimActive( void );
 
 // Pool of client side entities/entvars_t
 static entvars_t ev[MAX_WEAPONS];
@@ -49,7 +50,6 @@ static CBasePlayerWeapon *g_pWpns[MAX_WEAPONS];
 
 float g_flApplyVel = 0.0;
 int g_irunninggausspred = 0;
-
 vec3_t previousorigin;
 
 // HLDM Weapon placeholder entities.
@@ -122,7 +122,6 @@ void HUD_PrepEntity( CBaseEntity *pEntity, CBasePlayer *pWeaponOwner )
 		ItemInfo info;
 
 		( (CBasePlayerWeapon *)pEntity )->m_pPlayer = pWeaponOwner;
-
 		( (CBasePlayerWeapon *)pEntity )->GetItemInfo( &info );
 
 		g_pWpns[info.iId] = (CBasePlayerWeapon *)pEntity;
@@ -152,7 +151,6 @@ BOOL CBasePlayerWeapon::DefaultReload( int iClipSize, int iAnim, float fDelay, i
 		return FALSE;
 
 	int j = Q_min( iClipSize - m_iClip, m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType] );
-
 	if( j == 0 )
 		return FALSE;
 
@@ -205,7 +203,6 @@ BOOL CBasePlayerWeapon::CanDeploy( void )
 /*
 =====================
 CBasePlayerWeapon::DefaultDeploy
-
 =====================
 */
 BOOL CBasePlayerWeapon::DefaultDeploy( const char *szViewModel, const char *szWeaponModel, int iAnim, const char *szAnimExt, int skiplocal, int body )
@@ -226,7 +223,6 @@ BOOL CBasePlayerWeapon::DefaultDeploy( const char *szViewModel, const char *szWe
 /*
 =====================
 CBasePlayerWeapon::PlayEmptySound
-
 =====================
 */
 BOOL CBasePlayerWeapon::PlayEmptySound( void )
@@ -243,7 +239,6 @@ BOOL CBasePlayerWeapon::PlayEmptySound( void )
 /*
 =====================
 CBasePlayerWeapon::ResetEmptySound
-
 =====================
 */
 void CBasePlayerWeapon::ResetEmptySound( void )
@@ -308,7 +303,8 @@ Vector CBaseEntity::FireBulletsPlayer ( ULONG cShots, Vector vecSrc, Vector vecD
 			x = UTIL_SharedRandomFloat( shared_rand + iShot, -0.5f, 0.5f ) + UTIL_SharedRandomFloat( shared_rand + ( 1 + iShot ) , -0.5f, 0.5f );
 			y = UTIL_SharedRandomFloat( shared_rand + ( 2 + iShot ), -0.5f, 0.5f ) + UTIL_SharedRandomFloat( shared_rand + ( 3 + iShot ), -0.5f, 0.5f );
 			// z = x * x + y * y;
-		}			
+		}
+				
 	}
 
 	return Vector( x * vecSpread.x, y * vecSpread.y, 0.0f );
@@ -330,7 +326,6 @@ void CBasePlayerWeapon::ItemPostFrame( void )
 		ItemInfo itemInfo;
 		memset( &itemInfo, 0, sizeof( itemInfo ) );
 		GetItemInfo( &itemInfo );
-
 		int j = Q_min( itemInfo.iMaxClip - m_iClip, m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType] );
 
 		// Add them to the clip
@@ -424,7 +419,6 @@ void CBasePlayer::SelectItem( const char *pstr )
 /*
 =====================
 CBasePlayer::SelectLastItem
-
 =====================
 */
 void CBasePlayer::SelectLastItem( void )
@@ -451,7 +445,6 @@ void CBasePlayer::SelectLastItem( void )
 /*
 =====================
 CBasePlayer::Killed
-
 =====================
 */
 void CBasePlayer::Killed( entvars_t *pevAttacker, int iGib )
@@ -466,7 +459,6 @@ void CBasePlayer::Killed( entvars_t *pevAttacker, int iGib )
 /*
 =====================
 CBasePlayer::Spawn
-
 =====================
 */
 void CBasePlayer::Spawn( void )
@@ -576,7 +568,6 @@ void HUD_InitClientWeapons( void )
 	static int initialized = 0;
 	if( initialized )
 		return;
-
 	initialized = 1;
 
 	// Set up pointer ( dummy object )
@@ -686,42 +677,55 @@ void HUD_WeaponsPostThink( local_state_s *from, local_state_s *to, usercmd_t *cm
 		case WEAPON_CROWBAR:
 			pWeapon = &g_Crowbar;
 			break;
+
 		case WEAPON_GLOCK:
 			pWeapon = &g_Glock;
 			break;
+
 		case WEAPON_PYTHON:
 			pWeapon = &g_Python;
 			break;
+
 		case WEAPON_MP5:
 			pWeapon = &g_Mp5;
 			break;
+
 		case WEAPON_CROSSBOW:
 			pWeapon = &g_Crossbow;
 			break;
+
 		case WEAPON_SHOTGUN:
 			pWeapon = &g_Shotgun;
 			break;
+
 		case WEAPON_RPG:
 			pWeapon = &g_Rpg;
 			break;
+
 		case WEAPON_GAUSS:
 			pWeapon = &g_Gauss;
 			break;
+
 		case WEAPON_EGON:
 			pWeapon = &g_Egon;
 			break;
+
 		case WEAPON_HORNETGUN:
 			pWeapon = &g_HGun;
 			break;
+
 		case WEAPON_HANDGRENADE:
 			pWeapon = &g_HandGren;
 			break;
+
 		case WEAPON_SATCHEL:
 			pWeapon = &g_Satchel;
 			break;
+
 		case WEAPON_TRIPMINE:
 			pWeapon = &g_Tripmine;
 			break;
+
 		case WEAPON_SNARK:
 			pWeapon = &g_Snark;
 			break;
@@ -744,7 +748,6 @@ void HUD_WeaponsPostThink( local_state_s *from, local_state_s *to, usercmd_t *cm
 		{
 			player.Spawn();
 		}
-
 		lasthealth = to->client.health;
 	}
 
@@ -778,6 +781,7 @@ void HUD_WeaponsPostThink( local_state_s *from, local_state_s *to, usercmd_t *cm
 
 		pCurrent->m_iSecondaryAmmoType = (int)from->client.vuser3[2];
 		pCurrent->m_iPrimaryAmmoType = (int)from->client.vuser4[0];
+
 		player.m_rgAmmo[pCurrent->m_iPrimaryAmmoType] = (int)from->client.vuser4[1];
 		player.m_rgAmmo[pCurrent->m_iSecondaryAmmoType] = (int)from->client.vuser4[2];
 	}
@@ -789,20 +793,19 @@ void HUD_WeaponsPostThink( local_state_s *from, local_state_s *to, usercmd_t *cm
 	player.m_afButtonLast = from->playerstate.oldbuttons;
 
 	// Which buttsons chave changed
-	buttonsChanged = ( player.m_afButtonLast ^ cmd->buttons );	// These buttons have changed this frame
+	buttonsChanged = ( player.m_afButtonLast ^ cmd->buttons );
 
+	// These buttons have changed this frame
 	// Debounced button codes for pressed/released
 	// The changed ones still down are "pressed"
-	player.m_afButtonPressed =  buttonsChanged & cmd->buttons;	
-	// The ones not down are "released"
+	player.m_afButtonPressed =  buttonsChanged & cmd->buttons;
+		// The ones not down are "released"
 	player.m_afButtonReleased = buttonsChanged & ( ~cmd->buttons );
 
 	// Set player variables that weapons code might check/alter
 	player.pev->button = cmd->buttons;
-
 	player.pev->velocity = from->client.velocity;
 	player.pev->flags = from->client.flags;
-
 	player.pev->deadflag = from->client.deadflag;
 	player.pev->waterlevel = from->client.waterlevel;
 	player.pev->maxspeed = from->client.maxspeed;
@@ -907,7 +910,7 @@ void HUD_WeaponsPostThink( local_state_s *from, local_state_s *to, usercmd_t *cm
 
 	// Make sure that weapon animation matches what the game .dll is telling us
 	//  over the wire ( fixes some animation glitches )
-	if( g_runfuncs && ( HUD_GetWeaponAnim() != to->client.weaponanim ) )
+	if( g_runfuncs && !CL_IsCustomViewAnimActive() && ( HUD_GetWeaponAnim() != to->client.weaponanim ) )
 	{
 		int body = 0;
 
@@ -969,27 +972,22 @@ void HUD_WeaponsPostThink( local_state_s *from, local_state_s *to, usercmd_t *cm
 		{
 			pto->m_fNextAimBonus = -1.0f;
 		}
-
 		if( pto->m_flNextPrimaryAttack < -1.0f )
 		{
 			pto->m_flNextPrimaryAttack = -1.0f;
 		}
-
 		if( pto->m_flNextSecondaryAttack < -0.001f )
 		{
 			pto->m_flNextSecondaryAttack = -0.001f;
 		}
-
 		if( pto->m_flTimeWeaponIdle < -0.001f )
 		{
 			pto->m_flTimeWeaponIdle = -0.001f;
 		}
-
 		if( pto->m_flNextReload < -0.001f )
 		{
 			pto->m_flNextReload = -0.001f;
 		}
-
 		if( pto->fuser1 < -0.001f )
 		{
 			pto->fuser1 = -0.001f;
@@ -1002,13 +1000,11 @@ void HUD_WeaponsPostThink( local_state_s *from, local_state_s *to, usercmd_t *cm
 	{
 		to->client.m_flNextAttack = -0.001f;
 	}
-
 	to->client.fuser2 -= cmd->msec / 1000.0f;
 	if( to->client.fuser2 < -0.001f )
 	{
 		to->client.fuser2 = -0.001f;
 	}
-
 	to->client.fuser3 -= cmd->msec / 1000.0f;
 	if( to->client.fuser3 < -0.001f )
 	{
