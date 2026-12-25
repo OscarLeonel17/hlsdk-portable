@@ -131,6 +131,21 @@ static void Cmd_GameOverMenu( void )
 	gHUD.m_Health.MenuGameOver();
 }
 
+static void Cmd_GameOverNormal( void )
+{
+	gHUD.m_Health.TriggerGameOver( GAMEOVER_MODE_NORMAL );
+}
+
+static void Cmd_GameOverBrutal( void )
+{
+	gHUD.m_Health.TriggerGameOver( GAMEOVER_MODE_BRUTAL );
+}
+
+static void Cmd_GameOverDrown( void )
+{
+	gHUD.m_Health.TriggerGameOver( GAMEOVER_MODE_DROWN );
+}
+
 static void Cmd_DrownAnimStart( void )
 {
 	gHUD.m_Health.StartDrownAnim();
@@ -236,6 +251,9 @@ int CHudHealth::Init( void )
 	{
 		s_bGameOverCmdsRegistered = 1;
 		gEngfuncs.pfnAddCommand( "_gameover_trigger", Cmd_GameOverTrigger );
+		gEngfuncs.pfnAddCommand( "_gameover_normal", Cmd_GameOverNormal );
+		gEngfuncs.pfnAddCommand( "_gameover_brutal", Cmd_GameOverBrutal );
+		gEngfuncs.pfnAddCommand( "_gameover_drown", Cmd_GameOverDrown );
 		gEngfuncs.pfnAddCommand( "_gameover_hide", Cmd_GameOverHide );
 		gEngfuncs.pfnAddCommand( "_gameover_retry", Cmd_GameOverRetry );
 		gEngfuncs.pfnAddCommand( "_gameover_menu", Cmd_GameOverMenu );
@@ -705,6 +723,10 @@ void CHudHealth::DrawGameOver( float flDt )
 	// Fondo negro total (cubre toda la pantalla)
 	int iBgAlpha = (int)( m_flGameOverFade * 255.0f );
 	gEngfuncs.pfnFillRGBABlend( 0, 0, ScreenWidth, ScreenHeight, 0, 0, 0, iBgAlpha );
+
+	if( !m_hGameOverNormal ) m_hGameOverNormal = SPR_Load( "sprites/gameover_normal.spr" );
+	if( !m_hGameOverBrutal ) m_hGameOverBrutal = SPR_Load( "sprites/gameover_brutal.spr" );
+	if( !m_hGameOverDrown  ) m_hGameOverDrown  = SPR_Load( "sprites/gameover_drown.spr" );
 
 	const char *pszTitle = "TU MORISTES";
 	const char *pszQuote = g_szQuotesNormal[m_iGameOverQuoteIdx % g_iNumQuotesNormal];

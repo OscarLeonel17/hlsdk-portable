@@ -488,7 +488,7 @@ static float V_GetSeqPlayDuration( studiohdr_t *pstudiohdr, int iSeq, float flFa
 	if ( pseq->fps > 0.0f && pseq->numframes > 1 )
 	{
 		float flFrame = 1.0f / pseq->fps;
-		float flMargin = ( flFrame * 1.25f > 0.035f ) ? ( flFrame * 1.25f ) : 0.035f;
+		float flMargin = ( flFrame > 0.035f ) ? flFrame : 0.035f;
 		float flDur = (float)( pseq->numframes - 1 ) / pseq->fps - flMargin;
 		return ( flDur > 0.05f ) ? flDur : 0.05f;
 	}
@@ -502,10 +502,6 @@ static void V_PlayViewAnim( cl_entity_t *view, int iSeq, float flTime )
 	view->curstate.frame = 0.0f;
 	view->curstate.animtime = flTime;
 	view->curstate.framerate = 1.0f;
-	view->latched.prevsequence = iSeq;
-	view->latched.prevframe = 0.0f;
-	view->latched.prevanimtime = flTime;
-	view->latched.sequencetime = 0.0f;
 }
 
 static bool V_IsSeqLooping( studiohdr_t *pstudiohdr, int iSeq )
@@ -553,6 +549,7 @@ static void V_UpdateViewModelAnims( struct ref_params_s *pparams, cl_entity_t *v
 	static int   s_iFireSeq = -1;
 	static float s_flFireAnimTime = -1.0f;
 	static float s_flFireEnd = 0.0f;
+	static int   s_iAttack3BtnState = -1;
 
 	if ( pparams->time < s_flLastTime - 0.1f )
 	{
@@ -567,6 +564,7 @@ static void V_UpdateViewModelAnims( struct ref_params_s *pparams, cl_entity_t *v
 		s_iFireSeq = -1;
 		s_flFireAnimTime = -1.0f;
 		s_flFireEnd = 0.0f;
+		s_iAttack3BtnState = -1;
 		g_bContraCancelLockPending = false;
 		g_flContraCancelLockUntil = 0.0f;
 		g_bContraForceSeq = false;
@@ -595,7 +593,20 @@ static void V_UpdateViewModelAnims( struct ref_params_s *pparams, cl_entity_t *v
 		s_iFireSeq = -1;
 		s_flFireAnimTime = -1.0f;
 		s_flFireEnd = 0.0f;
+		if ( s_iAttack3BtnState != 0 )
+		{
+			s_iAttack3BtnState = 0;
+			gEngfuncs.pfnClientCmd( "touch_hide wpn_Sattack3\n" );
+		}
 		return;
+	}
+
+	// Boton de habilidad +attack3 (por ahora solo en la escopeta)
+	int iWantAttack3 = ( strstr( szVMName, "shotgun" ) != NULL ) ? 1 : 0;
+	if ( iWantAttack3 != s_iAttack3BtnState )
+	{
+		s_iAttack3BtnState = iWantAttack3;
+		gEngfuncs.pfnClientCmd( iWantAttack3 ? "touch_show wpn_Sattack3\n" : "touch_hide wpn_Sattack3\n" );
 	}
 
 	// La palanca se controla en dlls/crowbar.cpp (aqui tambien aseguramos la animacion de contraataque)
@@ -835,9 +846,6 @@ static void V_UpdateViewModelAnims( struct ref_params_s *pparams, cl_entity_t *v
 				// Mantiene runstart sin reiniciar ni parpadear si llego un idle del servidor
 				view->curstate.sequence = iRunStart;
 				view->curstate.animtime = s_flRunAnimStart;
-				view->curstate.framerate = 1.0f;
-				view->latched.prevsequence = iRunStart;
-				view->latched.sequencetime = 0.0f;
 			}
 		}
 		else if ( s_iRunState == 2 )
@@ -880,9 +888,6 @@ static void V_UpdateViewModelAnims( struct ref_params_s *pparams, cl_entity_t *v
 				// Evita que un idle del servidor interrumpa runend con 1 frame raro
 				view->curstate.sequence = iRunEnd;
 				view->curstate.animtime = s_flRunAnimStart;
-				view->curstate.framerate = 1.0f;
-				view->latched.prevsequence = iRunEnd;
-				view->latched.sequencetime = 0.0f;
 			}
 		}
 		else if ( bCurIsRun )

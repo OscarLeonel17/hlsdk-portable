@@ -23,6 +23,24 @@
 #include "parsemsg.h"
 #include "pm_shared.h"
 
+// Destello semi-transparente al agarrar items (estilo Brutal Half-Life)
+static float g_flPickupFlashStart = -1.0f;
+static float g_flPickupFlashDur   = 0.75f;
+static int   g_iPickupFlashR      = 0;
+static int   g_iPickupFlashG      = 0;
+static int   g_iPickupFlashB      = 0;
+static int   g_iPickupFlashAlpha  = 75;
+
+static void PickupFlash_Trigger( int r, int g, int b, int alpha, float flDur )
+{
+	g_flPickupFlashStart = gEngfuncs.GetClientTime();
+	g_flPickupFlashDur   = flDur;
+	g_iPickupFlashR      = r;
+	g_iPickupFlashG      = g;
+	g_iPickupFlashB      = b;
+	g_iPickupFlashAlpha  = alpha;
+}
+
 #include <string.h>
 #include <stdio.h>
 
@@ -504,6 +522,9 @@ int CHudAmmo::MsgFunc_AmmoPickup( const char *pszName, int iSize, void *pbuf )
 	// Add ammo to the history
 	gHR.AddToHistory( HISTSLOT_AMMO, iIndex, abs( iCount ) );
 
+	if( iCount > 0 )
+		PickupFlash_Trigger( 255, 225, 80, 68, 0.70f );
+
 	return 1;
 }
 
@@ -515,6 +536,8 @@ int CHudAmmo::MsgFunc_WeapPickup( const char *pszName, int iSize, void *pbuf )
 	// Add the weapon to the history
 	gHR.AddToHistory( HISTSLOT_WEAP, iIndex );
 
+	PickupFlash_Trigger( 255, 195, 45, 78, 0.75f );
+
 	return 1;
 }
 
@@ -525,6 +548,17 @@ int CHudAmmo::MsgFunc_ItemPickup( const char *pszName, int iSize, void *pbuf )
 
 	// Add the weapon to the history
 	gHR.AddToHistory( HISTSLOT_ITEM, szName );
+
+	if( szName && !strcmp( szName, "item_healthkit" ) )
+		PickupFlash_Trigger( 40, 235, 80, 82, 0.75f );
+	else if( szName && !strcmp( szName, "item_battery" ) )
+		PickupFlash_Trigger( 40, 175, 255, 82, 0.75f );
+	else if( szName && !strcmp( szName, "item_suit" ) )
+		PickupFlash_Trigger( 255, 160, 30, 85, 0.80f );
+	else if( szName && !strcmp( szName, "item_longjump" ) )
+		PickupFlash_Trigger( 90, 225, 255, 80, 0.75f );
+	else
+		PickupFlash_Trigger( 255, 200, 80, 68, 0.70f );
 
 	return 1;
 }
@@ -848,6 +882,23 @@ int CHudAmmo::Draw( float flTime )
 {
 	int a, x, y, r, g, b;
 	int AmmoWidth;
+
+	// Dibuja el destello de pickup incluso antes de tener el traje
+	if( g_flPickupFlashStart >= 0.0f && !( gHUD.m_iHideHUDDisplay & HIDEHUD_ALL ) )
+	{
+		float flElapsed = flTime - g_flPickupFlashStart;
+		if( flElapsed < 0.0f || flElapsed >= g_flPickupFlashDur )
+		{
+			g_flPickupFlashStart = -1.0f;
+		}
+		else
+		{
+			float flFrac = 1.0f - ( flElapsed / g_flPickupFlashDur );
+			int iAlpha = (int)( g_iPickupFlashAlpha * flFrac );
+			if( iAlpha > 0 )
+				gEngfuncs.pfnFillRGBABlend( 0, 0, ScreenWidth, ScreenHeight, g_iPickupFlashR, g_iPickupFlashG, g_iPickupFlashB, iAlpha );
+		}
+	}
 
 	if( !( gHUD.m_iWeaponBits & ( 1 << ( WEAPON_SUIT ) ) ) )
 		return 1;
