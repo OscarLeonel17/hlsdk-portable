@@ -594,6 +594,469 @@ void Player_OnCheckpointRespawn( CBasePlayer *pPlayer )
 	pPlayer->m_flNextAttack = UTIL_WeaponTimeBase() + 3.00f;
 }
 
+// ==========================================
+// PATADA (1P/3P + HEV + COUNTER) + ANIMACIONES 3P
+// ==========================================
+#define KICK_COOLDOWN         1.0f
+#define KICK_DMG_NORMAL       100.0f
+#define KICK_DMG_BATTERY      250.0f
+#define KICK_BATTERY_COST     10.0f
+#define KICK_UP_BLOCK_PITCH   -35.0f   // < -35 = mirando bien arriba (GoldSrc)
+#define KICK_DOWN_PITCH        38.0f   // >  38 = mirando bien abajo (kickdown)
+
+enum
+{
+	TP_ANIM_NONE = 0,
+	TP_ANIM_KICK,
+	TP_ANIM_KICKDOWN,
+	TP_ANIM_JUMP_NORMAL,
+	TP_ANIM_SPINLOOP,
+	TP_ANIM_LJ_START,
+	TP_ANIM_LJ_LOOP1,
+	TP_ANIM_LJ_LAND1,
+	TP_ANIM_LJ_LOOP2,
+	TP_ANIM_LJ_ATERSPIN,
+	TP_ANIM_LAND_FIN
+};
+
+static float g_flKickCooldownEnd[33];
+static float g_flKickMsgCooldown[33];
+static int   g_iTPAnimState[33];
+static float g_flTPAnimEnd[33];
+static float g_flTPJumpGraceUntil[33];
+static BOOL  g_bTPLeftGround[33];
+
+static void Player_ResetKickAndTP( CBasePlayer *pPlayer )
+{
+	if( !pPlayer )
+		return;
+	int slot = PendingSwitchSlot( pPlayer );
+	g_flKickCooldownEnd[slot] = 0.0f;
+	g_flKickMsgCooldown[slot] = 0.0f;
+	g_iTPAnimState[slot] = TP_ANIM_NONE;
+	g_flTPAnimEnd[slot] = 0.0f;
+	g_flTPJumpGraceUntil[slot] = 0.0f;
+	g_bTPLeftGround[slot] = FALSE;
+	CLIENT_COMMAND( pPlayer->edict(), "_legs_kick 0\n" );
+}
+
+static void Player_StartTPSeq( CBasePlayer *pPlayer, int iState, const char *szSeq, int iFallbackSeq, float flDuration, BOOL bNoAutoEnd )
+{
+	int slot = PendingSwitchSlot( pPlayer );
+	int iSeq = pPlayer->LookupSequence( szSeq );
+	if( iSeq < 0 )
+		iSeq = iFallbackSeq;
+
+	g_iTPAnimState[slot] = iState;
+	g_flTPAnimEnd[slot] = bNoAutoEnd ? 0.0f : ( gpGlobals->time + flDuration );
+
+	pPlayer->pev->gaitsequence = 0;
+	if( pPlayer->pev->sequence != iSeq || !bNoAutoEnd )
+	{
+		pPlayer->pev->sequence = iSeq;
+		pPlayer->pev->frame = 0;
+		pPlayer->ResetSequenceInfo();
+	}
+}
+
+static void Player_OnJumpStart( CBasePlayer *pPlayer, BOOL bIsLongJump )
+{
+	if( !pPlayer || !pPlayer->IsAlive() )
+		return;
+
+	int slot = PendingSwitchSlot( pPlayer );
+	g_flTPJumpGraceUntil[slot] = gpGlobals->time + 0.15f;
+	g_bTPLeftGround[slot] = FALSE;
+
+	if( bIsLongJump )
+	{
+		int iSeq = pPlayer->LookupSequence( "long_jump" );
+		if( iSeq < 0 ) iSeq = 9;
+		float flDur = Player_GetModelSeqDuration( "models/player.mdl", iSeq, 14.0f / 24.0f );
+		Player_StartTPSeq( pPlayer, TP_ANIM_LJ_START, "long_jump", 9, flDur, FALSE );
+	}
+	else
+	{
+		int iSeq = pPlayer->LookupSequence( "jump" );
+		if( iSeq < 0 ) iSeq = 8;
+		float flDur = Player_GetModelSeqDuration( "models/player.mdl", iSeq, 0.50f );
+		Player_StartTPSeq( pPlayer, TP_ANIM_JUMP_NORMAL, "jump", 8, flDur, FALSE );
+	}
+}
+
+static void Player_UpdateThirdPersonAnims( CBasePlayer *pPlayer )
+{
+	if( !pPlayer || !pPlayer->IsAlive() )
+		return;
+
+	int slot = PendingSwitchSlot( pPlayer );
+	float flNow = gpGlobals->time;
+	int iState = g_iTPAnimState[slot];
+	BOOL bOnGround = FBitSet( pPlayer->pev->flags, FL_ONGROUND ) ? TRUE : FALSE;
+
+	// Si esta en agua profunda, devolver control a swim/treadwater
+	if( pPlayer->pev->waterlevel > 1 )
+	{
+		if( iState != TP_ANIM_NONE && iState != TP_ANIM_KICK && iState != TP_ANIM_KICKDOWN )
+			g_iTPAnimState[slot] = TP_ANIM_NONE;
+		return;
+	}
+
+	// Si esta en el aire sin haber pulsado salto (cayendo de un borde) -> spinloop
+	if( iState == TP_ANIM_NONE )
+	{
+		if( !bOnGround && pPlayer->pev->velocity.z < -120.0f )
+		{
+			g_bTPLeftGround[slot] = TRUE;
+			Player_StartTPSeq( pPlayer, TP_ANIM_SPINLOOP, "spinloop", 12, 0.0f, TRUE );
+		}
+		return;
+	}
+
+	// Patada en 3ra persona
+	if( iState == TP_ANIM_KICK || iState == TP_ANIM_KICKDOWN )
+	{
+		if( flNow >= g_flTPAnimEnd[slot] )
+		{
+			if( !bOnGround )
+			{
+				g_bTPLeftGround[slot] = TRUE;
+				Player_StartTPSeq( pPlayer, TP_ANIM_SPINLOOP, "spinloop", 12, 0.0f, TRUE );
+			}
+			else
+			{
+				g_iTPAnimState[slot] = TP_ANIM_NONE;
+			}
+		}
+		return;
+	}
+
+	// Aterrizaje final
+	if( iState == TP_ANIM_LAND_FIN )
+	{
+		if( flNow >= g_flTPAnimEnd[slot] )
+			g_iTPAnimState[slot] = TP_ANIM_NONE;
+		return;
+	}
+
+	// Estados de salto / long jump / caida
+	if( !bOnGround )
+		g_bTPLeftGround[slot] = TRUE;
+
+	// Si toca el piso en cualquier momento -> cancela todo y pone aterrizarfin
+	if( bOnGround && ( g_bTPLeftGround[slot] || flNow >= g_flTPJumpGraceUntil[slot] ) )
+	{
+		int iSeqFin = pPlayer->LookupSequence( "aterrizarfin" );
+		if( iSeqFin < 0 ) iSeqFin = 15;
+		float flDurFin = Player_GetModelSeqDuration( "models/player.mdl", iSeqFin, 31.0f / 24.0f );
+		Player_StartTPSeq( pPlayer, TP_ANIM_LAND_FIN, "aterrizarfin", 15, flDurFin, FALSE );
+		g_bTPLeftGround[slot] = FALSE;
+		return;
+	}
+
+	if( iState == TP_ANIM_JUMP_NORMAL )
+	{
+		if( pPlayer->pev->velocity.z < 0.0f || flNow >= g_flTPAnimEnd[slot] )
+			Player_StartTPSeq( pPlayer, TP_ANIM_SPINLOOP, "spinloop", 12, 0.0f, TRUE );
+	}
+	else if( iState == TP_ANIM_LJ_START )
+	{
+		if( flNow >= g_flTPAnimEnd[slot] )
+			Player_StartTPSeq( pPlayer, TP_ANIM_LJ_LOOP1, "long_jumploop", 10, 4.0f, FALSE );
+	}
+	else if( iState == TP_ANIM_LJ_LOOP1 )
+	{
+		if( flNow >= g_flTPAnimEnd[slot] )
+		{
+			int iSeq = pPlayer->LookupSequence( "long_jumpaterrizar" );
+			if( iSeq < 0 ) iSeq = 13;
+			float flDur = Player_GetModelSeqDuration( "models/player.mdl", iSeq, 11.0f / 24.0f );
+			Player_StartTPSeq( pPlayer, TP_ANIM_LJ_LAND1, "long_jumpaterrizar", 13, flDur, FALSE );
+		}
+	}
+	else if( iState == TP_ANIM_LJ_LAND1 )
+	{
+		if( flNow >= g_flTPAnimEnd[slot] )
+			Player_StartTPSeq( pPlayer, TP_ANIM_LJ_LOOP2, "long_jumploop2", 11, 5.0f, FALSE );
+	}
+	else if( iState == TP_ANIM_LJ_LOOP2 )
+	{
+		if( flNow >= g_flTPAnimEnd[slot] )
+		{
+			int iSeq = pPlayer->LookupSequence( "aterrizarspin" );
+			if( iSeq < 0 ) iSeq = 14;
+			float flDur = Player_GetModelSeqDuration( "models/player.mdl", iSeq, 21.0f / 24.0f );
+			Player_StartTPSeq( pPlayer, TP_ANIM_LJ_ATERSPIN, "aterrizarspin", 14, flDur, FALSE );
+		}
+	}
+	else if( iState == TP_ANIM_LJ_ATERSPIN )
+	{
+		if( flNow >= g_flTPAnimEnd[slot] )
+			Player_StartTPSeq( pPlayer, TP_ANIM_SPINLOOP, "spinloop", 12, 0.0f, TRUE );
+	}
+}
+
+static BOOL Kick_AlreadyHit( CBaseEntity *pEnt, CBaseEntity **pList, int *piCount )
+{
+	for( int i = 0; i < *piCount; i++ )
+	{
+		if( pList[i] == pEnt )
+			return TRUE;
+	}
+	if( *piCount < 16 )
+	{
+		pList[*piCount] = pEnt;
+		( *piCount )++;
+	}
+	return FALSE;
+}
+
+static BOOL Kick_ApplyHit( CBasePlayer *pPlayer, CBaseEntity *pEnt, const Vector &vecFwdFlat, BOOL bKickDown, BOOL bHasBattery, float flDamage )
+{
+	if( !pEnt || pEnt == pPlayer || FNullEnt( pEnt->edict() ) )
+		return FALSE;
+
+	BOOL bIsDeadCorpse = ( pEnt->pev->deadflag == DEAD_DEAD || ( ( pEnt->pev->flags & FL_MONSTER ) && pEnt->pev->health <= 0.0f ) );
+
+	// Puertas: abrirlas de una patada
+	if( FClassnameIs( pEnt->pev, "func_door" ) || FClassnameIs( pEnt->pev, "func_door_rotating" ) )
+	{
+		pEnt->Use( pPlayer, pPlayer, USE_ON, 0 );
+		return TRUE;
+	}
+
+	// Rompibles (muebles, cajas, alcantarillas/rejillas)
+	if( FClassnameIs( pEnt->pev, "func_breakable" ) )
+	{
+		pEnt->TakeDamage( pPlayer->pev, pPlayer->pev, flDamage, DMG_CLUB );
+		return TRUE;
+	}
+
+	// Empujables (cajas/muebles movibles)
+	if( FClassnameIs( pEnt->pev, "func_pushable" ) )
+	{
+		pEnt->TakeDamage( pPlayer->pev, pPlayer->pev, flDamage * 0.5f, DMG_CLUB );
+		pEnt->pev->velocity = pEnt->pev->velocity + vecFwdFlat * ( bHasBattery ? 240.0f : 160.0f );
+		return TRUE;
+	}
+
+	// Pisotear cuerpos y bichos chicos (headcrab) con kickdown -> reventar
+	if( bKickDown && ( bIsDeadCorpse || FClassnameIs( pEnt->pev, "monster_headcrab" ) || FClassnameIs( pEnt->pev, "monster_babycrab" ) ) )
+	{
+		CBaseMonster *pMon = pEnt->MyMonsterPointer();
+		if( pMon && bIsDeadCorpse )
+		{
+			pMon->GibMonster();
+			return TRUE;
+		}
+		if( pEnt->pev->takedamage != DAMAGE_NO )
+		{
+			pEnt->TakeDamage( pPlayer->pev, pPlayer->pev, flDamage, DMG_CLUB | DMG_ALWAYSGIB );
+			return TRUE;
+		}
+		return FALSE;
+	}
+
+	if( pEnt->pev->solid == SOLID_NOT || pEnt->pev->takedamage == DAMAGE_NO )
+		return FALSE;
+
+	// NPCs / monstruos / enemigos
+	pEnt->TakeDamage( pPlayer->pev, pPlayer->pev, flDamage, bKickDown ? ( DMG_CLUB | DMG_ALWAYSGIB ) : DMG_CLUB );
+
+	// Empuje minimo al NPC
+	if( pEnt->pev->movetype == MOVETYPE_STEP || pEnt->pev->movetype == MOVETYPE_WALK )
+	{
+		pEnt->pev->velocity = pEnt->pev->velocity + vecFwdFlat * ( bHasBattery ? 160.0f : 110.0f ) + Vector( 0, 0, 35.0f );
+	}
+	return TRUE;
+}
+
+void Player_DoKick( CBasePlayer *pPlayer )
+{
+	if( !pPlayer || !pPlayer->IsAlive() || pPlayer->pev->deadflag != DEAD_NO )
+		return;
+
+	int slot = PendingSwitchSlot( pPlayer );
+	float flNow = gpGlobals->time;
+
+	if( flNow < g_flKickCooldownEnd[slot] - 10.0f )
+		g_flKickCooldownEnd[slot] = 0.0f;
+
+	if( flNow < g_flKickCooldownEnd[slot] )
+		return;
+
+	// No patear agachado
+	if( FBitSet( pPlayer->pev->flags, FL_DUCKING ) || ( pPlayer->pev->button & IN_DUCK ) )
+	{
+		if( flNow >= g_flKickMsgCooldown[slot] )
+		{
+			Player_ShowContraHud( pPlayer, "No puedes patear si estas agachado", 1.2f, 255, 160, 40 );
+			g_flKickMsgCooldown[slot] = flNow + 0.6f;
+		}
+		return;
+	}
+
+	// Pitch en GoldSrc: negativo = arriba, positivo = abajo
+	float flPitch = pPlayer->pev->v_angle.x;
+	if( flPitch < KICK_UP_BLOCK_PITCH )
+	{
+		if( flNow >= g_flKickMsgCooldown[slot] )
+		{
+			Player_ShowContraHud( pPlayer, "No puedes patear hacia arriba", 1.2f, 255, 160, 40 );
+			g_flKickMsgCooldown[slot] = flNow + 0.6f;
+		}
+		return;
+	}
+
+	BOOL bKickDown = ( flPitch > KICK_DOWN_PITCH ) ? TRUE : FALSE;
+
+	// Bateria del traje HEV: con bateria gasta -10 y hace 250 dano; sin bateria hace 100
+	BOOL bHasBattery = ( pPlayer->pev->armorvalue > 0.0f ) ? TRUE : FALSE;
+	if( bHasBattery )
+	{
+		pPlayer->pev->armorvalue -= KICK_BATTERY_COST;
+		if( pPlayer->pev->armorvalue < 0.0f )
+			pPlayer->pev->armorvalue = 0.0f;
+	}
+	float flDamage = bHasBattery ? KICK_DMG_BATTERY : KICK_DMG_NORMAL;
+	g_flKickCooldownEnd[slot] = flNow + KICK_COOLDOWN;
+
+	// Animacion 1ra persona (player_legs.mdl) y 3ra persona (player.mdl)
+	CLIENT_COMMAND( pPlayer->edict(), bKickDown ? "_legs_kick 2\n" : "_legs_kick 1\n" );
+	int iTPSeq = pPlayer->LookupSequence( bKickDown ? "kickdown" : "kick" );
+	if( iTPSeq < 0 )
+		iTPSeq = bKickDown ? 84 : 83;
+	float flTPDur = Player_GetModelSeqDuration( "models/player.mdl", iTPSeq, 19.0f / 18.0f );
+	Player_StartTPSeq( pPlayer, bKickDown ? TP_ANIM_KICKDOWN : TP_ANIM_KICK, bKickDown ? "kickdown" : "kick", bKickDown ? 84 : 83, flTPDur, FALSE );
+	pPlayer->pev->punchangle.x += bKickDown ? 2.5f : -2.0f;
+
+	// Direcciones (guardar primero vecFwdAim antes de recalcular vecFwdFlat)
+	UTIL_MakeVectors( pPlayer->pev->v_angle );
+	Vector vecFwdAim = gpGlobals->v_forward;
+	UTIL_MakeVectors( Vector( 0.0f, pPlayer->pev->v_angle.y, 0.0f ) );
+	Vector vecFwdFlat = gpGlobals->v_forward;
+
+	Vector vecPlayerOrg = pPlayer->pev->origin;
+	Vector vecEye = pPlayer->GetGunPosition();
+
+	BOOL bCountered = FALSE;
+	BOOL bHitSomething = FALSE;
+
+	// 1. COUNTER DE GRANADAS / GLAUNCHER (SOLO patada normal, NO kickdown)
+	if( !bKickDown )
+	{
+		CBaseEntity *pGren = NULL;
+		while( ( pGren = UTIL_FindEntityInSphere( pGren, vecPlayerOrg + Vector( 0, 0, 16.0f ), 130.0f ) ) != NULL )
+		{
+			if( !FClassnameIs( pGren->pev, "grenade" ) )
+				continue;
+			if( FBitSet( pGren->pev->spawnflags, 0x0001 ) ) // omitir satchel
+				continue;
+			if( pGren->pev->solid == SOLID_NOT || ( pGren->pev->effects & EF_NODRAW ) )
+				continue;
+
+			Vector vecToG = pGren->pev->origin - vecPlayerOrg;
+			Vector vecToGFlat = Vector( vecToG.x, vecToG.y, 0.0f );
+			float flDist2D = vecToGFlat.Length();
+			float flDotFront = ( flDist2D > 0.001f ) ? DotProduct( vecToGFlat / flDist2D, vecFwdFlat ) : 1.0f;
+
+			// Solo si esta adelante (nunca atras)
+			if( flDotFront < 0.05f && !( flDist2D < 52.0f && flDotFront >= -0.25f ) )
+				continue;
+
+			float flSpeed = pGren->pev->velocity.Length();
+			Vector vecToPlayer = vecPlayerOrg + Vector( 0, 0, 16.0f ) - pGren->pev->origin;
+			float flToward = ( flSpeed > 80.0f && vecToPlayer.Length() > 0.001f )
+				? DotProduct( pGren->pev->velocity.Normalize(), vecToPlayer.Normalize() )
+				: -1.0f;
+
+			edict_t *pentOrigOwner = pGren->pev->owner;
+			if( flSpeed > 80.0f && flToward > 0.15f )
+			{
+				// Proyectil entrante (granada lanzada o glauncher HECU) -> devolver al atacante
+				Vector vecDir = vecFwdAim;
+				if( pentOrigOwner && !FNullEnt( pentOrigOwner ) && pentOrigOwner != pPlayer->edict() )
+				{
+					Vector vecTarget = pentOrigOwner->v.origin + pentOrigOwner->v.view_ofs;
+					Vector vecBack = vecTarget - pGren->pev->origin;
+					if( vecBack.Length() > 1.0f )
+						vecDir = vecBack.Normalize();
+				}
+				float flNewSpeed = ( flSpeed * 1.15f > 680.0f ) ? ( flSpeed * 1.15f ) : 680.0f;
+				pGren->pev->velocity = vecDir * flNewSpeed;
+				if( pGren->pev->dmgtime > 0.0f && pGren->pev->dmgtime < flNow + 1.2f )
+					pGren->pev->dmgtime = flNow + 1.5f;
+			}
+			else
+			{
+				// Granada en el piso o rodando cerca -> patear tipo futbol hacia donde miras
+				Vector vecKickDir = vecFwdAim;
+				if( vecKickDir.z < 0.22f )
+					vecKickDir.z = 0.22f;
+				vecKickDir = vecKickDir.Normalize();
+				pGren->pev->velocity = vecKickDir * ( bHasBattery ? 720.0f : 580.0f );
+				pGren->pev->origin.z += 4.0f;
+			}
+
+			pGren->pev->owner = pPlayer->edict();
+			pGren->pev->angles = UTIL_VecToAngles( pGren->pev->velocity );
+			bCountered = TRUE;
+		}
+	}
+
+	// 2. Golpe en cono frontal (NO depende de la mira, nunca atras)
+	CBaseEntity *pHitList[16];
+	int iHitCount = 0;
+
+	Vector vecSearchCenter = bKickDown
+		? ( vecPlayerOrg + vecFwdFlat * 22.0f + Vector( 0, 0, -18.0f ) )
+		: ( vecEye + vecFwdFlat * 40.0f );
+	float flRadius = bKickDown ? 80.0f : 95.0f;
+	float flMinDot = bKickDown ? -0.05f : 0.25f;
+
+	CBaseEntity *pEnt = NULL;
+	while( ( pEnt = UTIL_FindEntityInSphere( pEnt, vecSearchCenter, flRadius ) ) != NULL )
+	{
+		if( pEnt == pPlayer )
+			continue;
+
+		Vector vecEntPos = pEnt->Center();
+		Vector vecToEnt = Vector( vecEntPos.x - vecPlayerOrg.x, vecEntPos.y - vecPlayerOrg.y, 0.0f );
+		float flDist2D = vecToEnt.Length();
+		float flDot = ( flDist2D > 0.001f ) ? DotProduct( vecToEnt / flDist2D, vecFwdFlat ) : 1.0f;
+		if( flDot < flMinDot )
+			continue;
+
+		if( Kick_AlreadyHit( pEnt, pHitList, &iHitCount ) )
+			continue;
+
+		if( Kick_ApplyHit( pPlayer, pEnt, vecFwdFlat, bKickDown, bHasBattery, flDamage ) )
+			bHitSomething = TRUE;
+	}
+
+	// 3. Trazo corto adelante para puertas/rejillas/alcantarillas grandes cuyo centro este lejos
+	TraceResult tr;
+	Vector vecTraceEnd = vecEye + ( bKickDown ? vecFwdAim : vecFwdFlat ) * 72.0f;
+	UTIL_TraceLine( vecEye, vecTraceEnd, dont_ignore_monsters, pPlayer->edict(), &tr );
+	if( tr.flFraction < 1.0f && !FNullEnt( tr.pHit ) )
+	{
+		CBaseEntity *pHitEnt = CBaseEntity::Instance( tr.pHit );
+		if( pHitEnt && !Kick_AlreadyHit( pHitEnt, pHitList, &iHitCount ) )
+		{
+			if( Kick_ApplyHit( pPlayer, pHitEnt, vecFwdFlat, bKickDown, bHasBattery, flDamage ) )
+				bHitSomething = TRUE;
+		}
+	}
+
+	// 4. Sonidos (CHAN_AUTO para no cortar respiracion ni corazon latiendo)
+	if( bCountered )
+		EMIT_SOUND( ENT( pPlayer->pev ), CHAN_AUTO, "player/gordon/kickcounter.wav", 1.0f, ATTN_NORM );
+	else if( bHitSomething )
+		EMIT_SOUND( ENT( pPlayer->pev ), CHAN_AUTO, bHasBattery ? "player/gordon/kickhitbatery.wav" : "player/gordon/kickhit.wav", 1.0f, ATTN_NORM );
+	else
+		EMIT_SOUND( ENT( pPlayer->pev ), CHAN_AUTO, bHasBattery ? "player/gordon/kickmissbatery.wav" : "player/gordon/kickmiss.wav", 1.0f, ATTN_NORM );
+}
+
 static void ResetSprintAndRegen( CBasePlayer *pPlayer )
 {
 	if( !pPlayer )
@@ -625,6 +1088,7 @@ static void ResetSprintAndRegen( CBasePlayer *pPlayer )
 	StopDrownSequence( pPlayer, TRUE );
 	pPlayer->EnableControl( TRUE );
 	ResetCounterAttack( pPlayer );
+	Player_ResetKickAndTP( pPlayer );
 }
 
 static void UpdateSprintAndRegen( CBasePlayer *pPlayer )
@@ -1937,6 +2401,10 @@ void CBasePlayer::SetAnimation( PLAYER_ANIM playerAnim )
 		playerAnim = PLAYER_IDLE;
 	}
 
+	if( g_iTPAnimState[ PendingSwitchSlot( this ) ] != TP_ANIM_NONE &&
+	    playerAnim != PLAYER_DIE && playerAnim != PLAYER_JUMP && playerAnim != PLAYER_SUPERJUMP )
+		return;
+
 	switch( playerAnim )
 	{
 	case PLAYER_JUMP:
@@ -2063,9 +2531,15 @@ void CBasePlayer::SetAnimation( PLAYER_ANIM playerAnim )
 			pev->gaitsequence = LookupActivity( ACT_CROUCH );
 		}
 	}
+	else if( g_bPlayerSprinting[ PendingSwitchSlot( this ) ] && speed > 40.0f )
+	{
+		int iSeqRun2 = LookupSequence( "run2" );
+		pev->gaitsequence = ( iSeqRun2 >= 0 ) ? iSeqRun2 : 3;
+	}
 	else if( speed > 220 )
 	{
-		pev->gaitsequence = LookupActivity( ACT_RUN );
+		int iSeqRun = LookupSequence( "run" );
+		pev->gaitsequence = ( iSeqRun >= 0 ) ? iSeqRun : LookupActivity( ACT_RUN );
 	}
 	else if( speed > 0 )
 	{
@@ -2669,15 +3143,20 @@ void CBasePlayer::Jump()
 
 	// ClearBits( pev->flags, FL_ONGROUND );		// don't stairwalk
 
-	SetAnimation( PLAYER_JUMP );
-
+	BOOL bIsLongJump = FALSE;
 	if( m_fLongJump &&
 		( pev->button & IN_DUCK ) &&
 		( pev->flDuckTime > 0 ) &&
 		pev->velocity.Length() > 50 )
 	{
+		bIsLongJump = TRUE;
 		SetAnimation( PLAYER_SUPERJUMP );
 	}
+	else
+	{
+		SetAnimation( PLAYER_JUMP );
+	}
+	Player_OnJumpStart( this, bIsLongJump );
 
 	// If you're standing on a conveyor, add it's velocity to yours (for momentum)
 	entvars_t *pevGround = VARS( pev->groundentity );
@@ -3691,12 +4170,16 @@ void CBasePlayer::PostThink()
 	// select the proper animation for the player character	
 	if( IsAlive() )
 	{
-		if( !pev->velocity.x && !pev->velocity.y )
-			SetAnimation( PLAYER_IDLE );
-		else if( ( pev->velocity.x || pev->velocity.y ) && ( FBitSet( pev->flags, FL_ONGROUND ) ) )
-			SetAnimation( PLAYER_WALK );
-		else if( pev->waterlevel > 1 )
-			SetAnimation( PLAYER_WALK );
+		Player_UpdateThirdPersonAnims( this );
+		if( g_iTPAnimState[ PendingSwitchSlot( this ) ] == TP_ANIM_NONE )
+		{
+			if( !pev->velocity.x && !pev->velocity.y )
+				SetAnimation( PLAYER_IDLE );
+			else if( ( pev->velocity.x || pev->velocity.y ) && ( FBitSet( pev->flags, FL_ONGROUND ) ) )
+				SetAnimation( PLAYER_WALK );
+			else if( pev->waterlevel > 1 )
+				SetAnimation( PLAYER_WALK );
+		}
 	}
 
 	StudioFrameAdvance();
@@ -4083,6 +4566,11 @@ void CBasePlayer::Precache( void )
 	PRECACHE_SOUND( "misc/headshot.wav" );
 	PRECACHE_SOUND( "weapons/Crowbar/contrattack.wav" );
 	PRECACHE_SOUND( "misc/contra_alerta.wav" );
+	PRECACHE_SOUND( "player/gordon/kickmiss.wav" );
+	PRECACHE_SOUND( "player/gordon/kickhit.wav" );
+	PRECACHE_SOUND( "player/gordon/kickmissbatery.wav" );
+	PRECACHE_SOUND( "player/gordon/kickhitbatery.wav" );
+	PRECACHE_SOUND( "player/gordon/kickcounter.wav" );
 
 	m_iTrain |= TRAIN_NEW;
 
@@ -4205,8 +4693,10 @@ int slot = PendingSwitchSlot( this );
 	STOP_SOUND( ENT( pev ), CHAN_STREAM, "player/gordon/sonic_drown.wav" );
 	CLIENT_COMMAND( edict(), "cl_hloe_screen_blur 0\n" );
 	CLIENT_COMMAND( edict(), "_gameover_hide\n" );
-	UTIL_ScreenFade( this, Vector( 0, 0, 0 ), 0.35f, 0.0f, 255, FFADE_IN );
+	
+UTIL_ScreenFade( this, Vector( 0, 0, 0 ), 0.35f, 0.0f, 255, FFADE_IN );
 	ResetCounterAttack( this );
+	Player_ResetKickAndTP( this );
 
 	return status;
 }

@@ -58,6 +58,7 @@ extern void Player_OnCheckpointRespawn( CBasePlayer *pPlayer );
 extern void Player_DoCounterAttack( CBasePlayer *pPlayer );
 extern void Player_ActivateShield( CBasePlayer *pPlayer );
 extern void Player_OnRespawnCamDone( CBasePlayer *pPlayer );
+extern void Player_DoKick( CBasePlayer *pPlayer );
 
 /*
  * used by kill command and disconnect command
@@ -648,6 +649,16 @@ void ClientCommand( edict_t *pEntity )
 			Player_DoCounterAttack( pPlayer );
 	}
 	else if( FStrEq( pcmd, "-contrattack" ) )
+	{
+		return;
+	}
+	else if( FStrEq( pcmd, "+kick" ) || FStrEq( pcmd, "kick" ) )
+	{
+		CBasePlayer *pPlayer = GetClassPtr( (CBasePlayer *)pev );
+		if( pPlayer )
+			Player_DoKick( pPlayer );
+	}
+	else if( FStrEq( pcmd, "-kick" ) )
 	{
 		return;
 	}
