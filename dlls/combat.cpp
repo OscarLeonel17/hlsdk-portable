@@ -1093,17 +1093,22 @@ int CBaseMonster::DeadTakeDamage( entvars_t *pevInflictor, entvars_t *pevAttacke
 		pev->velocity = pev->velocity + vecDir * -DamageForce( flDamage );
 	}
 #endif
-	// kill the corpse if enough damage was done to destroy the corpse and the damage is of a type that is allowed to destroy the corpse.
-	if( bitsDamageType & DMG_GIB_CORPSE )
+	
+// Estilo Brutal Life: las balas y armas tambien destrozan cadaveres segun el dano del arma
+	if( bitsDamageType & ( DMG_GIB_CORPSE | DMG_BULLET | DMG_SLASH | DMG_ENERGYBEAM | DMG_SHOCK | DMG_BURN ) )
 	{
+		int iBlood = BloodColor();
+		if( iBlood != DONT_BLEED && pev->health > 0 )
+			UTIL_BloodDrips( Center(), g_vecAttackDir * -1.0f, iBlood, (int)Q_min( flDamage * 2.0f, 80.0f ) );
+
 		if( pev->health <= flDamage )
 		{
 			pev->health = -50;
 			Killed( pevAttacker, GIB_ALWAYS );
 			return 0;
 		}
-		// Accumulate corpse gibbing damage, so you can gib with multiple hits
-		pev->health -= flDamage * 0.1f;
+		// Acumula el dano real del arma (antes solo quitaba 0.1x)
+		pev->health -= flDamage;
 	}
 
 	return 1;
@@ -1467,7 +1472,7 @@ void CBaseMonster::TraceAttack( entvars_t *pevAttacker, float flDamage, Vector v
 {
 	if ( pev->takedamage )
 	{
-		if ( pevAttacker && pevAttacker != pev && FClassnameIs( pevAttacker, "player" ) && pev->health > 0 )
+		if ( pevAttacker && pevAttacker != pev && FClassnameIs( pevAttacker, "player" ) && IsAlive() && pev->health > 0 )
 		{
 			if ( bitsDamageType & DMG_BULLET )
 			{
@@ -1480,7 +1485,7 @@ void CBaseMonster::TraceAttack( entvars_t *pevAttacker, float flDamage, Vector v
 		}
 
 		int iEffectiveHitGroup = ptr->iHitgroup;
-		if ( pevAttacker && pevAttacker != pev && FClassnameIs( pevAttacker, "player" ) && !( bitsDamageType & DMG_BLAST ) )
+		if ( pevAttacker && pevAttacker != pev && FClassnameIs( pevAttacker, "player" ) && IsAlive() && !( bitsDamageType & DMG_BLAST ) )
 		{
 			if ( IsHeadshotHit3D( this, ptr ) )
 			{
