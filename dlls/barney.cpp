@@ -107,6 +107,8 @@ public:
 	float m_flNextBanterTime;
 	float m_flNextAllyAlert;
 	float m_flNextProtectTime;
+	float m_flNextRestHeal;
+	float m_flCalmTime;
 	Vector m_vecTacticalGoal;
 
 	CUSTOM_SCHEDULES
@@ -130,6 +132,8 @@ TYPEDESCRIPTION	CBarney::m_SaveData[] =
 	DEFINE_FIELD( CBarney, m_flNextBanterTime, FIELD_TIME ),
 	DEFINE_FIELD( CBarney, m_flNextAllyAlert, FIELD_TIME ),
 	DEFINE_FIELD( CBarney, m_flNextProtectTime, FIELD_TIME ),
+	DEFINE_FIELD( CBarney, m_flNextRestHeal, FIELD_TIME ),
+	DEFINE_FIELD( CBarney, m_flCalmTime, FIELD_TIME ),
 	DEFINE_FIELD( CBarney, m_vecTacticalGoal, FIELD_POSITION_VECTOR ),
 };
 
@@ -365,6 +369,7 @@ void CBarney::AlertNearbyBarneys( CBaseEntity *pEnemy, float flRadius )
 			continue;
 		if( pAlly->m_hEnemy == 0 || !pAlly->m_hEnemy->IsAlive() )
 		{
+			pAlly->CancelHealDance();
 			pAlly->m_hEnemy = pEnemy;
 			pAlly->m_vecEnemyLKP = pEnemy->pev->origin;
 			pAlly->SetConditions( bits_COND_NEW_ENEMY );
@@ -574,16 +579,63 @@ void CBarney::PrescheduleThink( void )
 			}
 		}
 
-		// Si hay amenaza o sonido raro cerca, seguir al jugador automaticamente
-		if( !IsFollowing() && m_hEnemy == 0 && ( HasConditions( bits_COND_HEAR_SOUND ) || CountNearbyEnemies( pev->origin, 900.0f ) > 0 ) )
+		// Si otro Barney cercano esta peleando o hay enemigo cerca, salir de tieso y ayudar (SIN auto-seguir al jugador)
+		if( m_hEnemy == 0 )
 		{
-			if( !( m_afMemory & bits_MEMORY_PROVOKED ) )
+			CBaseEntity *pHelpEnemy = NULL;
+			CBaseEntity *pScan = NULL;
+			while( ( pScan = UTIL_FindEntityInSphere( pScan, pev->origin, 1200.0f ) ) != NULL )
 			{
-				CBaseEntity *pPlr = FindHealthyPlayer( 420.0f );
-				if( pPlr && CanFollow() )
+				if( pScan == this || !pScan->IsAlive() )
+					continue;
+				if( FClassnameIs( pScan->pev, "monster_barney" ) )
 				{
-					StartFollowing( pPlr );
+					CBarney *pAlly = (CBarney *)pScan;
+					if( pAlly->m_hEnemy != 0 && pAlly->m_hEnemy->IsAlive() && !pAlly->m_hEnemy->IsPlayer() )
+					{
+						pHelpEnemy = pAlly->m_hEnemy;
+						break;
+					}
 				}
+				else if( ( pScan->pev->flags & FL_MONSTER ) && IRelationship( pScan ) > R_NO && ( pScan->pev->origin - pev->origin ).Length() < 460.0f )
+				{
+					pHelpEnemy = pScan;
+				}
+			}
+
+			if( pHelpEnemy != NULL )
+			{
+				CancelHealDance();
+				m_hEnemy = pHelpEnemy;
+				m_vecEnemyLKP = pHelpEnemy->pev->origin;
+				SetConditions( bits_COND_NEW_ENEMY );
+				SetState( MONSTERSTATE_COMBAT );
+				m_flCalmTime = gpGlobals->time;
+			}
+			else if( CountNearbyEnemies( pev->origin, 900.0f ) == 0 )
+			{
+				// Sin peligro: descansar, guardar arma y recuperar energia poco a poco
+				if( m_flCalmTime <= 0.0f )
+					m_flCalmTime = gpGlobals->time;
+				if( ( gpGlobals->time - m_flCalmTime ) >= 4.0f )
+				{
+					if( m_fGunDrawn && pev->body == BARNEY_BODY_GUNDRAWN )
+					{
+						m_fGunDrawn = FALSE;
+						pev->body = BARNEY_BODY_GUNHOLSTERED;
+					}
+					if( gpGlobals->time >= m_flNextRestHeal )
+					{
+						float flMaxHP = ( pev->max_health > 0.0f ) ? pev->max_health : gSkillData.barneyHealth;
+						if( pev->health < flMaxHP )
+							pev->health = Q_min( flMaxHP, pev->health + 2.0f );
+						m_flNextRestHeal = gpGlobals->time + 2.0f;
+					}
+				}
+			}
+			else
+			{
+				m_flCalmTime = gpGlobals->time;
 			}
 		}
 	}
@@ -613,7 +665,7 @@ void CBarney::AlertSound( void )
 		{
 			PlaySentence( "BA_ATTACK", RANDOM_FLOAT( 2.8f, 3.2f ), VOL_NORM, ATTN_IDLE );
 		}
-		AlertNearbyBarneys( m_hEnemy, 950.0f );
+		AlertNearbyBarneys( m_hEnemy, 1200.0f );
 	}
 }
 
@@ -689,7 +741,7 @@ void CBarney::BarneyFirePistol( void )
 
 	// Avisar a otros Barneys cercanos para venir a ayudar
 	if( m_hEnemy != 0 )
-		AlertNearbyBarneys( m_hEnemy, 950.0f );
+		AlertNearbyBarneys( m_hEnemy, 1200.0f );
 
 	m_cAmmoLoaded--;
 }
@@ -741,6 +793,8 @@ void CBarney::Spawn()
 	m_flNextBanterTime = gpGlobals->time + RANDOM_FLOAT( 4.0f, 9.0f );
 	m_flNextAllyAlert = 0.0f;
 	m_flNextProtectTime = 0.0f;
+	m_flNextRestHeal = 0.0f;
+	m_flCalmTime = gpGlobals->time;
 	m_vecTacticalGoal = pev->origin;
 
 	m_afCapability = bits_CAP_HEAR | bits_CAP_TURN_HEAD | bits_CAP_DOORS_GROUP;
@@ -921,17 +975,24 @@ void CBarney::TraceAttack( entvars_t *pevAttacker, float flDamage, Vector vecDir
 	{
 	case HITGROUP_CHEST:
 	case HITGROUP_STOMACH:
-		// Chaleco metalico antibalas: protege mucho mejor que el de los HECU
-		if( bitsDamageType & ( DMG_SHOCK | DMG_ENERGYBEAM ) )
+		// Chaleco metalico: resiste balas, golpes de HECU normal y garras de zombi (no Alien Grunt)
 		{
-			// El chaleco aguanta un poco, pero no esta hecho para rayos de Alien Slave
-			flDamage = flDamage * 0.75f;
-		}
-		else if( bitsDamageType & ( DMG_BULLET | DMG_SLASH | DMG_BLAST ) )
-		{
-			flDamage = flDamage * 0.18f;
-			if( bitsDamageType & DMG_BULLET )
-				UTIL_Ricochet( ptr->vecEndPos, 0.7f );
+			CBaseEntity *pAttEnt = pevAttacker ? CBaseEntity::Instance( pevAttacker ) : NULL;
+			BOOL bIsAGrunt = ( pAttEnt && FClassnameIs( pAttEnt->pev, "monster_alien_grunt" ) );
+			if( bitsDamageType & ( DMG_SHOCK | DMG_ENERGYBEAM ) )
+			{
+				flDamage = flDamage * 0.75f;
+			}
+			else if( bIsAGrunt && ( bitsDamageType & ( DMG_SLASH | DMG_CLUB ) ) )
+			{
+				// Golpe de Alien Grunt si atraviesa el chaleco
+			}
+			else if( bitsDamageType & ( DMG_BULLET | DMG_SLASH | DMG_CLUB | DMG_BLAST ) )
+			{
+				flDamage = flDamage * 0.18f;
+				if( bitsDamageType & ( DMG_BULLET | DMG_CLUB ) )
+					UTIL_Ricochet( ptr->vecEndPos, 0.7f );
+			}
 		}
 		break;
 	case HITGROUP_HEAD:
@@ -1140,8 +1201,40 @@ Schedule_t *CBarney::GetSchedule( void )
 				return GetScheduleOfType( SCHED_BA_FLANK );
 			}
 
+			// Frente a Houndeye (sobre todo cuando carga onda) o Zombie pegado: apartarse para disparar
+			if( pEnemy && pEnemy->IsAlive() )
+			{
+				float flEDist = ( pEnemy->pev->origin - pev->origin ).Length();
+				BOOL bHoundClose = ( FClassnameIs( pEnemy->pev, "monster_houndeye" ) && flEDist < 300.0f );
+				BOOL bZombieClose = ( FClassnameIs( pEnemy->pev, "monster_zombie" ) && flEDist < 175.0f );
+				if( bHoundClose || bZombieClose )
+				{
+					Vector vecAway = pev->origin - pEnemy->pev->origin;
+					vecAway.z = 0.0f;
+					if( vecAway.Length() < 1.0f )
+					{
+						UTIL_MakeVectors( pev->angles );
+						vecAway = -gpGlobals->v_forward;
+					}
+					Vector vecTry = pev->origin + vecAway.Normalize() * ( bHoundClose ? 220.0f : 190.0f );
+					TraceResult trBack;
+					UTIL_TraceHull( pev->origin, vecTry, dont_ignore_monsters, human_hull, ENT( pev ), &trBack );
+					if( trBack.flFraction > 0.35f )
+					{
+						m_vecTacticalGoal = trBack.vecEndPos;
+						return GetScheduleOfType( SCHED_BA_MOVE_TO_TACTICAL );
+					}
+				}
+			}
+
 			if( HasConditions( bits_COND_HEAVY_DAMAGE ) )
 				return GetScheduleOfType( SCHED_TAKE_COVER_FROM_ENEMY );
+
+			// Nunca quedarse tieso apuntando: disparar si tiene linea o avanzar para ayudar
+			if( HasConditions( bits_COND_CAN_RANGE_ATTACK1 ) )
+				return GetScheduleOfType( SCHED_RANGE_ATTACK1 );
+			if( pEnemy && pEnemy->IsAlive() )
+				return GetScheduleOfType( SCHED_CHASE_ENEMY );
 		}
 		break;
 	case MONSTERSTATE_ALERT:

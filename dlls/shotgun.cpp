@@ -140,15 +140,14 @@ public:
 		m_iRunTicks = 0;
 
 		CBaseEntity *pEnt = (CBaseEntity *)m_hTarget;
+		m_bInfinite = FALSE;
 		if( pEnt && pEnt->IsPlayer() && pEnt->pev->armorvalue > 0.0f )
 		{
-			m_bInfinite = FALSE;
-			m_flEndTime = gpGlobals->time + 5.0f;
+			m_flEndTime = gpGlobals->time + 1.0f;
 		}
 		else
 		{
-			m_bInfinite = TRUE;
-			m_flEndTime = 0.0f;
+			m_flEndTime = gpGlobals->time + 2.5f;
 		}
 
 		SetThink( &CPlayerBurn::BurnThink );
@@ -167,7 +166,7 @@ public:
 		}
 
 		CBasePlayer *pPlayer = (CBasePlayer *)pEnt;
-		if( pPlayer->pev->waterlevel >= 2 )
+		if( pPlayer->pev->waterlevel >= 1 || UTIL_PointContents( pPlayer->pev->origin ) == CONTENTS_WATER || UTIL_PointContents( pPlayer->pev->origin ) == CONTENTS_SLIME )
 		{
 			UTIL_Remove( this );
 			return;
@@ -201,22 +200,22 @@ public:
 			m_iRunTicks = 0;
 		}
 
-		// Con bateria HEV dura 5 segundos; sin bateria arde hasta morir o correr rapido
-		if( !m_bInfinite && gpGlobals->time >= m_flEndTime )
+		// Con bateria HEV dura 1s; sin bateria dura menos de 3s (2.5s)
+		if( gpGlobals->time >= m_flEndTime )
 		{
 			UTIL_Remove( this );
 			return;
 		}
 
 		CBaseEntity *pAttacker = (CBaseEntity *)m_hAttacker;
-		pPlayer->TakeDamage( pAttacker ? pAttacker->pev : pev, pAttacker ? pAttacker->pev : pev, 5.0f, DMG_BURN | DMG_NEVERGIB );
-		UTIL_ScreenFade( pPlayer, Vector( 255, 90, 15 ), 0.35f, 0.05f, 45, FFADE_IN );
+		pPlayer->TakeDamage( pAttacker ? pAttacker->pev : pev, pAttacker ? pAttacker->pev : pev, 3.0f, DMG_BURN | DMG_NEVERGIB );
+		UTIL_ScreenFade( pPlayer, Vector( 255, 90, 15 ), 0.25f, 0.04f, 35, FFADE_IN );
 
 		Vector vecWaist = pPlayer->pev->origin - Vector( 0, 0, 8.0f );
-		Shotgun_SpawnSprite( vecWaist, g_iShotgunFireSprite, 6, 190 );
+		Shotgun_SpawnSprite( vecWaist, g_iShotgunFireSprite, 5, 175 );
 		Fire_SpawnSmokeAndLight( vecWaist, pPlayer->pev->origin + Vector( 0, 0, 18.0f ) );
 
-		pev->nextthink = gpGlobals->time + 0.5f;
+		pev->nextthink = gpGlobals->time + 0.25f;
 	}
 
 	EHANDLE m_hTarget;
@@ -230,7 +229,7 @@ LINK_ENTITY_TO_CLASS( env_plrburn, CPlayerBurn )
 
 void Fire_IgnitePlayer( CBasePlayer *pPlayer, CBaseEntity *pAttacker )
 {
-	if( !pPlayer || !pPlayer->IsAlive() || pPlayer->pev->waterlevel >= 2 )
+	if( !pPlayer || !pPlayer->IsAlive() || pPlayer->pev->waterlevel >= 1 || UTIL_PointContents( pPlayer->pev->origin ) == CONTENTS_WATER || UTIL_PointContents( pPlayer->pev->origin ) == CONTENTS_SLIME )
 		return;
 
 	CBaseEntity *pExisting = NULL;
@@ -239,15 +238,9 @@ void Fire_IgnitePlayer( CBasePlayer *pPlayer, CBaseEntity *pAttacker )
 		CPlayerBurn *pBurn = (CPlayerBurn *)pExisting;
 		if( pBurn->m_hTarget.Get() == pPlayer->edict() )
 		{
-			if( pPlayer->pev->armorvalue > 0.0f )
-			{
-				pBurn->m_bInfinite = FALSE;
-				pBurn->m_flEndTime = gpGlobals->time + 5.0f;
-			}
-			else
-			{
-				pBurn->m_bInfinite = TRUE;
-			}
+			pBurn->m_bInfinite = FALSE;
+			float flDur = ( pPlayer->pev->armorvalue > 0.0f ) ? 1.0f : 2.5f;
+			pBurn->m_flEndTime = gpGlobals->time + flDur;
 			return;
 		}
 	}
@@ -282,7 +275,7 @@ public:
 	void EXPORT BurnThink( void )
 	{
 		CBaseEntity *pVictim = (CBaseEntity *)m_hTarget;
-		if( !pVictim || !pVictim->pev )
+		if( !pVictim || !pVictim->pev || pVictim->pev->waterlevel >= 1 )
 		{
 			UTIL_Remove( this );
 			return;
@@ -355,7 +348,7 @@ public:
 
 		// Propagacion: si un NPC en llamas se acerca o choca con otro NPC, lo incendia
 		CBaseEntity *pNear = NULL;
-		while( ( pNear = UTIL_FindEntityInSphere( pNear, vecChest, 72.0f ) ) != NULL )
+		while( ( pNear = UTIL_FindEntityInSphere( pNear, vecChest, 54.0f ) ) != NULL )
 		{
 			if( pNear == pVictim || !pNear->MyMonsterPointer() || !pNear->IsAlive() )
 				continue;
@@ -458,14 +451,14 @@ public:
 		}
 		else
 		{
-			if( gpGlobals->time >= m_flEndTime )
+			if( gpGlobals->time >= m_flEndTime || UTIL_PointContents( vecPos ) == CONTENTS_WATER || UTIL_PointContents( vecPos ) == CONTENTS_SLIME )
 			{
 				UTIL_Remove( this );
 				return;
 			}
 
-			// Fuego en el piso prende NPCs cercanos (y jugador si m_bCanBurnPlayer)
-			float flTouchRadius = m_bCanBurnPlayer ? 64.0f : 56.0f;
+			// Fuego en el piso prende solo si realmente tocas/te acercas a las llamas
+			float flTouchRadius = m_bCanBurnPlayer ? 46.0f : 48.0f;
 			CBaseEntity *pNear = NULL;
 			while( ( pNear = UTIL_FindEntityInSphere( pNear, vecPos, flTouchRadius ) ) != NULL )
 			{
@@ -539,6 +532,10 @@ static void Shotgun_IgniteBarrel( CBaseEntity *pBarrel, CBasePlayer *pAttacker )
 
 void Fire_SpawnFloorFire( const Vector &vecPos, CBasePlayer *pAttacker, float flDuration, BOOL bCanBurnPlayer )
 {
+	int iContents = UTIL_PointContents( vecPos );
+	if( iContents == CONTENTS_WATER || iContents == CONTENTS_SLIME )
+		return;
+
 	CBaseEntity *pExisting = NULL;
 	while( ( pExisting = UTIL_FindEntityByClassname( pExisting, "env_sgpropfire" ) ) != NULL )
 	{

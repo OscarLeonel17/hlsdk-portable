@@ -8,7 +8,7 @@
 *
 *   Use, distribution, and modification of this source code and/or resulting
 *   object code is restricted to non-commercial enhancements to products from
-*   Valve LLC.  All other use, distribution, or modification is prohibited
+*   Valve LLC.  All other use, distribution, and modification is prohibited
 *   without written permission from Valve LLC.
 *
 ****/
@@ -104,7 +104,6 @@ LINK_ENTITY_TO_CLASS( rpg_rocket, CRpgRocket )
 CRpgRocket *CRpgRocket::CreateRpgRocket( Vector vecOrigin, Vector vecAngles, CBaseEntity *pOwner, CRpg *pLauncher )
 {
 	CRpgRocket *pRocket = GetClassPtr( (CRpgRocket *)NULL );
-
 	UTIL_SetOrigin( pRocket->pev, vecOrigin );
 	pRocket->pev->angles = vecAngles;
 	pRocket->Spawn();
@@ -140,7 +139,9 @@ void CRpgRocket::Explode( TraceResult *pTrace, int bitsDamageType )
 		TraceResult trFloor;
 		UTIL_TraceLine( vecExpPos + Vector( 0, 0, 24.0f ), vecExpPos - Vector( 0, 0, 128.0f ), ignore_monsters, edict(), &trFloor );
 		Vector vecCenter = ( trFloor.flFraction < 1.0f ) ? ( trFloor.vecEndPos + Vector( 0, 0, 10.0f ) ) : vecExpPos;
-		Fire_SpawnFloorFire( vecCenter, pOwnerPlr, 15.0f, TRUE );
+		int iCenterCont = UTIL_PointContents( vecCenter );
+		if( iCenterCont != CONTENTS_WATER && iCenterCont != CONTENTS_SLIME )
+			Fire_SpawnFloorFire( vecCenter, pOwnerPlr, 15.0f, TRUE );
 
 		// Anillo de llamas en el piso alrededor de la explosion
 		const float flOffsets[6][2] = {
@@ -157,19 +158,24 @@ void CRpgRocket::Explode( TraceResult *pTrace, int bitsDamageType )
 			TraceResult trR;
 			UTIL_TraceLine( vecRing, vecRing - Vector( 0, 0, 128.0f ), ignore_monsters, edict(), &trR );
 			if( trR.flFraction < 1.0f )
-				Fire_SpawnFloorFire( trR.vecEndPos + Vector( 0, 0, 10.0f ), pOwnerPlr, 15.0f, TRUE );
+			{
+				Vector vecRingPos = trR.vecEndPos + Vector( 0, 0, 10.0f );
+				int iRC = UTIL_PointContents( vecRingPos );
+				if( iRC != CONTENTS_WATER && iRC != CONTENTS_SLIME )
+					Fire_SpawnFloorFire( vecRingPos, pOwnerPlr, 15.0f, TRUE );
+			}
 		}
 
 		// Prender NPCs, barriles y jugador si la explosion los alcanza
 		CBaseEntity *pHit = NULL;
-		while( ( pHit = UTIL_FindEntityInSphere( pHit, vecExpPos, 220.0f ) ) != NULL )
+		while( ( pHit = UTIL_FindEntityInSphere( pHit, vecExpPos, 165.0f ) ) != NULL )
 		{
-			if( !pHit->IsAlive() )
+			if( !pHit->IsAlive() || pHit->pev->waterlevel >= 1 )
 				continue;
 
 			if( pHit->IsPlayer() )
 			{
-				if( ( pHit->pev->origin - vecExpPos ).Length() <= 140.0f )
+				if( ( pHit->pev->origin - vecExpPos ).Length() <= 78.0f )
 					Fire_IgnitePlayer( (CBasePlayer *)pHit, pOwnerPlr );
 				continue;
 			}
@@ -508,7 +514,7 @@ void CRpg::Holster( int skiplocal /* = 0 */ )
 	m_fInReload = FALSE;// cancel any reload in progress.
 
 	m_pPlayer->m_flNextAttack = UTIL_WeaponTimeBase() + 0.5f;
-
+	
 	SendWeaponAnim( RPG_HOLSTER1 );
 
 #if !CLIENT_DLL
@@ -553,10 +559,8 @@ void CRpg::PrimaryAttack()
 		PLAYBACK_EVENT( flags, m_pPlayer->edict(), m_usRpg );
 
 		m_iClip--; 
-
 		m_flNextPrimaryAttack = GetNextAttackDelay( 1.5f );
 		m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 1.5f;
-
 		ResetEmptySound();
 	}
 	else
@@ -578,6 +582,7 @@ void CRpg::SecondaryAttack()
 		m_pSpot = NULL;
 	}
 #endif
+
 	m_flNextSecondaryAttack = UTIL_WeaponTimeBase() + 0.2f;
 }
 
@@ -609,6 +614,7 @@ void CRpg::WeaponIdle( void )
 				iAnim = RPG_FIDGET_UL;
 			else
 				iAnim = RPG_FIDGET;
+
 #if WEAPONS_ANIMATION_TIMES_FIX
 			m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 6.1f;
 #else
@@ -631,7 +637,6 @@ void CRpg::UpdateSpot( void )
 	{
 		if (m_pPlayer->pev->viewmodel == 0)
 			return;
-
 		if( !m_pSpot )
 		{
 			m_pSpot = CLaserSpot::CreateSpot();
