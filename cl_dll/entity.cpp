@@ -801,13 +801,21 @@ static void UpdateFirstPersonShadow( void )
 	gEngfuncs.pEventAPI->EV_LocalPlayerViewheight( vecViewOfs );
 
 	if( s_flPredictedTime > 0.0f && ( flNow - s_flPredictedTime ) < 0.1f && Length( s_vecPredictedOrigin ) > 0.01f )
+	{
 		VectorCopy( s_vecPredictedOrigin, vecRawOrg );
+	}
 	else if( Length( player->origin ) > 0.01f )
+	{
 		VectorCopy( player->origin, vecRawOrg );
+	}
 	else if( Length( v_origin ) > 0.01f )
+	{
 		VectorSubtract( v_origin, vecViewOfs, vecRawOrg );
+	}
 	else
+	{
 		VectorCopy( player->origin, vecRawOrg );
+	}
 
 	bool bDucking = ( player->curstate.usehull == 1 ) || ( vecViewOfs[2] < 20.0f );
 	if( cl_fp_shadow_z && cl_fp_shadow_z->value != 0.0f )
