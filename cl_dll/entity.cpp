@@ -9,6 +9,8 @@
 
 #include <memory.h>
 #include <math.h>
+#include <stdio.h>
+#include <string.h>
 
 #include "hud.h"
 #include "cl_util.h"
@@ -31,7 +33,14 @@ extern vec3_t v_origin;
 
 int g_iAlive = 1;
 
+#ifndef kRenderFxHloeShadowOnly
+#define kRenderFxHloeShadowOnly 25
+#endif
+
 static cl_entity_t g_PlayerFP;
+static cl_entity_t g_PlayerShadow;
+static cvar_t *cl_fp_shadow = NULL;
+static cvar_t *cl_fp_shadow_z = NULL;
 static vec3_t s_vecPredictedOrigin( 0.0f, 0.0f, 0.0f );
 static float s_flPredictedTime = -1.0f;
 
@@ -41,6 +50,27 @@ static cvar_t *cl_firstperson_body_crouch_offset = NULL;
 static cvar_t *cl_firstperson_body_back_offset = NULL;
 static cvar_t *cl_firstperson_body_z = NULL;
 static cvar_t *cl_firstperson_body_turn = NULL;
+
+static bool IsFirstPersonShadowActive( void )
+{
+	if( !g_iAlive || g_iUser1 || CL_IsThirdPerson() )
+		return false;
+
+	if( !cl_fp_shadow )
+		cl_fp_shadow = gEngfuncs.pfnRegisterVariable( "cl_fp_shadow", "1", FCVAR_ARCHIVE );
+	if( cl_fp_shadow && cl_fp_shadow->value <= 0.0f )
+		return false;
+
+	cvar_t *pShadows = gEngfuncs.pfnGetCvarPointer( "r_shadows" );
+	if( !pShadows || pShadows->value <= 0.0f )
+		return false;
+
+	cvar_t *pPotato = gEngfuncs.pfnGetCvarPointer( "r_potato" );
+	if( pPotato && pPotato->value > 0.0f )
+		return false;
+
+	return true;
+}
 
 static int   s_iLegsKickMode = 0;       // 0 = nada, 1 = kick (#77), 2 = kickdown (#78)
 static float s_flLegsKickStart = -10.0f;
@@ -707,9 +737,274 @@ static void UpdateFirstPersonBody( void )
 		}
 	}
 
+	g_PlayerFP.curstate.effects = IsFirstPersonShadowActive() ? EF_NOSHADOW : 0;
 	gEngfuncs.CL_CreateVisibleEntity( ET_NORMAL, &g_PlayerFP );
 }
 
+
+static void UpdateFirstPersonShadow( void )
+{
+	if( !IsFirstPersonShadowActive() )
+		return;
+
+	cl_entity_t *player = gEngfuncs.GetLocalPlayer();
+	if( !player )
+		return;
+
+	if( !cl_fp_shadow_z )
+		cl_fp_shadow_z = gEngfuncs.pfnRegisterVariable( "cl_fp_shadow_z", "0", FCVAR_ARCHIVE );
+
+	// Resolver el modelo real del jugador (soporta skins / modelos custom)
+	static char s_szLastModel[128] = "";
+	static struct model_s *s_pCachedMod = NULL;
+	static int s_iCachedModIdx = 0;
+
+	char szModelName[64] = "";
+	hud_player_info_t hpi;
+	memset( &hpi, 0, sizeof( hpi ) );
+	gEngfuncs.pfnGetPlayerInfo( player->index, &hpi );
+	if( hpi.model && hpi.model[0] )
+		strncpy( szModelName, hpi.model, sizeof( szModelName ) - 1 );
+
+	char szWantPath[128];
+	if( szModelName[0] )
+		snprintf( szWantPath, sizeof( szWantPath ), "models/player/%s/%s.mdl", szModelName, szModelName );
+	else
+		strncpy( szWantPath, "models/player.mdl", sizeof( szWantPath ) - 1 );
+	szWantPath[sizeof( szWantPath ) - 1] = 0;
+
+	if( strcmp( s_szLastModel, szWantPath ) != 0 || !s_pCachedMod )
+	{
+		strncpy( s_szLastModel, szWantPath, sizeof( s_szLastModel ) - 1 );
+		s_szLastModel[sizeof( s_szLastModel ) - 1] = 0;
+
+		s_iCachedModIdx = 0;
+		s_pCachedMod = gEngfuncs.CL_LoadModel( szWantPath, &s_iCachedModIdx );
+		if( !s_pCachedMod )
+			s_pCachedMod = IEngineStudio.Mod_ForName( szWantPath, 0 );
+
+		if( !s_pCachedMod && strcmp( szWantPath, "models/player.mdl" ) != 0 )
+		{
+			s_iCachedModIdx = 0;
+			s_pCachedMod = gEngfuncs.CL_LoadModel( "models/player.mdl", &s_iCachedModIdx );
+			if( !s_pCachedMod )
+				s_pCachedMod = IEngineStudio.Mod_ForName( "models/player.mdl", 0 );
+		}
+	}
+
+	if( !s_pCachedMod )
+		return;
+
+	float flNow = gEngfuncs.GetClientTime();
+	vec3_t vecViewAngles, vecViewOfs, vecRawOrg;
+	gEngfuncs.GetViewAngles( vecViewAngles );
+	gEngfuncs.pEventAPI->EV_LocalPlayerViewheight( vecViewOfs );
+
+	if( s_flPredictedTime > 0.0f && ( flNow - s_flPredictedTime ) < 0.1f && Length( s_vecPredictedOrigin ) > 0.01f )
+		VectorCopy( s_vecPredictedOrigin, vecRawOrg );
+	else if( Length( player->origin ) > 0.01f )
+		VectorCopy( player->origin, vecRawOrg );
+	else if( Length( v_origin ) > 0.01f )
+		VectorSubtract( v_origin, vecViewOfs, vecRawOrg );
+	else
+		VectorCopy( player->origin, vecRawOrg );
+
+	bool bDucking = ( player->curstate.usehull == 1 ) || ( vecViewOfs[2] < 20.0f );
+	if( cl_fp_shadow_z && cl_fp_shadow_z->value != 0.0f )
+		vecRawOrg[2] += cl_fp_shadow_z->value;
+
+	static vec3_t s_vecShPrevOrg( 0.0f, 0.0f, 0.0f );
+	static float s_flShPrevTime = 0.0f;
+	static bool s_bShHasPrev = false;
+	static float s_flShSmoothSpeed = 0.0f;
+	float dt = flNow - s_flShPrevTime;
+	float flSpeed2D = 0.0f;
+	if( s_bShHasPrev && dt > 0.0001f && dt < 0.25f )
+	{
+		float dx = ( vecRawOrg[0] - s_vecShPrevOrg[0] ) / dt;
+		float dy = ( vecRawOrg[1] - s_vecShPrevOrg[1] ) / dt;
+		flSpeed2D = sqrtf( dx * dx + dy * dy );
+	}
+	VectorCopy( vecRawOrg, s_vecShPrevOrg );
+	s_flShPrevTime = flNow;
+	s_bShHasPrev = true;
+
+	float entSpd = sqrtf( player->curstate.velocity[0] * player->curstate.velocity[0] + player->curstate.velocity[1] * player->curstate.velocity[1] );
+	if( entSpd > flSpeed2D ) flSpeed2D = entSpd;
+	s_flShSmoothSpeed += ( flSpeed2D - s_flShSmoothSpeed ) * 0.45f;
+
+	static bool s_bShInAir = false;
+	{
+		float traceDepth = s_bShInAir ? 4.0f : 11.0f;
+		vec3_t vecTraceEnd( vecRawOrg[0], vecRawOrg[1], vecRawOrg[2] - traceDepth );
+		pmtrace_t groundTr;
+		gEngfuncs.pEventAPI->EV_PushPMStates();
+		gEngfuncs.pEventAPI->EV_SetTraceHull( bDucking ? 1 : 0 );
+		gEngfuncs.pEventAPI->EV_PlayerTrace( vecRawOrg, vecTraceEnd, PM_STUDIO_IGNORE, -1, &groundTr );
+		gEngfuncs.pEventAPI->EV_PopPMStates();
+		s_bShInAir = ( groundTr.fraction >= 1.0f );
+	}
+
+	static struct model_s *s_pSeqMod = NULL;
+	static int s_seqIdle = 0, s_seqWalk = 0, s_seqRun = 0, s_seqJump = -1, s_seqCrouchIdle = -1, s_seqCrouchWalk = -1;
+	if( s_pSeqMod != s_pCachedMod )
+	{
+		s_pSeqMod = s_pCachedMod;
+		s_seqIdle = FindSequenceByName( s_pCachedMod, "idle1" );
+		if( s_seqIdle < 0 ) s_seqIdle = FindSequenceByName( s_pCachedMod, "idle" );
+		if( s_seqIdle < 0 ) s_seqIdle = FindSequenceBySub( s_pCachedMod, "idle" );
+		if( s_seqIdle < 0 ) s_seqIdle = 0;
+
+		s_seqRun = FindSequenceByName( s_pCachedMod, "run" );
+		if( s_seqRun < 0 ) s_seqRun = FindSequenceByName( s_pCachedMod, "run2" );
+		if( s_seqRun < 0 ) s_seqRun = FindSequenceBySub( s_pCachedMod, "run" );
+		if( s_seqRun < 0 ) s_seqRun = s_seqIdle;
+
+		s_seqWalk = FindSequenceByName( s_pCachedMod, "walk" );
+		if( s_seqWalk < 0 ) s_seqWalk = FindSequenceByName( s_pCachedMod, "run1" );
+		if( s_seqWalk < 0 ) s_seqWalk = FindSequenceBySub( s_pCachedMod, "walk" );
+		if( s_seqWalk < 0 ) s_seqWalk = s_seqRun;
+
+		s_seqJump = FindSequenceByName( s_pCachedMod, "jump" );
+		if( s_seqJump < 0 ) s_seqJump = FindSequenceBySub( s_pCachedMod, "jump" );
+
+		s_seqCrouchIdle = FindSequenceByName( s_pCachedMod, "crouch_idle" );
+		if( s_seqCrouchIdle < 0 ) s_seqCrouchIdle = FindSequenceBySub( s_pCachedMod, "crouch_idle" );
+		if( s_seqCrouchIdle < 0 ) s_seqCrouchIdle = FindSequenceByName( s_pCachedMod, "crouch" );
+
+		s_seqCrouchWalk = FindSequenceByName( s_pCachedMod, "crouch_walk" );
+		if( s_seqCrouchWalk < 0 ) s_seqCrouchWalk = FindSequenceBySub( s_pCachedMod, "crouch_w" );
+		if( s_seqCrouchWalk < 0 ) s_seqCrouchWalk = FindSequenceBySub( s_pCachedMod, "crawl" );
+		if( s_seqCrouchWalk < 0 ) s_seqCrouchWalk = s_seqCrouchIdle;
+	}
+
+	int targetSeq = s_seqIdle;
+	bool bIsJump = false;
+	if( bDucking )
+		targetSeq = ( s_flShSmoothSpeed > 18.0f && s_seqCrouchWalk >= 0 ) ? s_seqCrouchWalk : ( ( s_seqCrouchIdle >= 0 ) ? s_seqCrouchIdle : s_seqIdle );
+	else if( s_bShInAir && s_seqJump >= 0 )
+	{
+		targetSeq = s_seqJump;
+		bIsJump = true;
+	}
+	else if( s_flShSmoothSpeed > 180.0f )
+		targetSeq = s_seqRun;
+	else if( s_flShSmoothSpeed > 22.0f )
+		targetSeq = s_seqWalk;
+
+	static int s_iShCurSeq = -1, s_iShPrevSeq = -1;
+	static float s_flShPhase = 0.0f, s_flShPrevFrame = 0.0f, s_flShSeqChangeTime = -10.0f, s_flShLastAnim = 0.0f;
+	float animDt = flNow - s_flShLastAnim;
+	s_flShLastAnim = flNow;
+	if( animDt < 0.0f || animDt > 0.25f ) animDt = 0.0f;
+
+	studiohdr_t *phdr = (studiohdr_t *)IEngineStudio.Mod_Extradata( s_pCachedMod );
+	mstudioseqdesc_t *pCurDesc = NULL;
+	if( phdr && targetSeq >= 0 && targetSeq < phdr->numseq )
+		pCurDesc = (mstudioseqdesc_t *)( (byte *)phdr + phdr->seqindex ) + targetSeq;
+
+	if( targetSeq != s_iShCurSeq )
+	{
+		if( s_iShCurSeq >= 0 && phdr && s_iShCurSeq < phdr->numseq )
+		{
+			mstudioseqdesc_t *pOld = (mstudioseqdesc_t *)( (byte *)phdr + phdr->seqindex ) + s_iShCurSeq;
+			s_iShPrevSeq = s_iShCurSeq;
+			s_flShPrevFrame = s_flShPhase * ( pOld->numframes > 1 ? (float)( pOld->numframes - 1 ) : 0.0f );
+			s_flShSeqChangeTime = flNow;
+		}
+		s_flShPhase = 0.0f;
+		s_iShCurSeq = targetSeq;
+	}
+
+	if( pCurDesc && pCurDesc->numframes > 1 )
+	{
+		float flFrames = (float)( pCurDesc->numframes - 1 );
+		if( !bIsJump && targetSeq != s_seqIdle && targetSeq != s_seqCrouchIdle && pCurDesc->linearmovement[0] > 1.0f )
+			s_flShPhase += ( s_flShSmoothSpeed * animDt ) / pCurDesc->linearmovement[0];
+		else if( pCurDesc->fps > 0.0f )
+			s_flShPhase += ( animDt * pCurDesc->fps ) / flFrames;
+
+		if( bIsJump )
+		{
+			if( s_flShPhase > 0.999f ) s_flShPhase = 0.999f;
+		}
+		else
+			s_flShPhase -= floorf( s_flShPhase );
+	}
+	else
+		s_flShPhase = 0.0f;
+
+	memset( &g_PlayerShadow, 0, sizeof( g_PlayerShadow ) );
+	g_PlayerShadow.player = 0;
+	g_PlayerShadow.index = 0;
+	g_PlayerShadow.model = s_pCachedMod;
+	g_PlayerShadow.curstate.entityType = ET_NORMAL;
+	g_PlayerShadow.curstate.number = 0;
+	g_PlayerShadow.curstate.modelindex = s_iCachedModIdx;
+	g_PlayerShadow.curstate.skin = player->curstate.skin;
+	g_PlayerShadow.curstate.body = player->curstate.body;
+	g_PlayerShadow.curstate.colormap = player->curstate.colormap;
+	g_PlayerShadow.curstate.scale = 1.0f;
+	g_PlayerShadow.curstate.msg_time = flNow;
+	g_PlayerShadow.curstate.movetype = MOVETYPE_NONE;
+	g_PlayerShadow.curstate.solid = SOLID_NOT;
+	g_PlayerShadow.curstate.effects = 0;
+	g_PlayerShadow.curstate.rendermode = kRenderNormal;
+	g_PlayerShadow.curstate.renderamt = 255;
+	g_PlayerShadow.curstate.renderfx = kRenderFxHloeShadowOnly;
+	g_PlayerShadow.curstate.controller[0] = 127;
+	g_PlayerShadow.curstate.controller[1] = 127;
+	g_PlayerShadow.curstate.controller[2] = 127;
+	g_PlayerShadow.curstate.controller[3] = 127;
+	g_PlayerShadow.curstate.blending[0] = 127;
+	g_PlayerShadow.curstate.blending[1] = 127;
+	g_PlayerShadow.latched.prevcontroller[0] = 127;
+	g_PlayerShadow.latched.prevcontroller[1] = 127;
+	g_PlayerShadow.latched.prevcontroller[2] = 127;
+	g_PlayerShadow.latched.prevcontroller[3] = 127;
+	g_PlayerShadow.latched.prevblending[0] = 127;
+	g_PlayerShadow.latched.prevblending[1] = 127;
+
+	VectorCopy( vecRawOrg, g_PlayerShadow.origin );
+	VectorCopy( vecRawOrg, g_PlayerShadow.curstate.origin );
+	VectorCopy( vecRawOrg, g_PlayerShadow.prevstate.origin );
+	VectorCopy( vecRawOrg, g_PlayerShadow.latched.prevorigin );
+
+	g_PlayerShadow.angles[0] = 0.0f;
+	g_PlayerShadow.angles[1] = vecViewAngles[1];
+	g_PlayerShadow.angles[2] = 0.0f;
+	g_PlayerShadow.curstate.angles[0] = 0.0f;
+	g_PlayerShadow.curstate.angles[1] = vecViewAngles[1];
+	g_PlayerShadow.curstate.angles[2] = 0.0f;
+	g_PlayerShadow.prevstate.angles[0] = 0.0f;
+	g_PlayerShadow.prevstate.angles[1] = vecViewAngles[1];
+	g_PlayerShadow.prevstate.angles[2] = 0.0f;
+	g_PlayerShadow.latched.prevangles[0] = 0.0f;
+	g_PlayerShadow.latched.prevangles[1] = vecViewAngles[1];
+	g_PlayerShadow.latched.prevangles[2] = 0.0f;
+
+	g_PlayerShadow.curstate.sequence = targetSeq;
+	g_PlayerShadow.curstate.gaitsequence = targetSeq;
+	g_PlayerShadow.curstate.framerate = 0.0f;
+	g_PlayerShadow.curstate.frame = s_flShPhase * 256.0f;
+	g_PlayerShadow.curstate.animtime = flNow;
+	g_PlayerShadow.latched.prevanimtime = flNow;
+
+	if( s_iShPrevSeq >= 0 && ( flNow - s_flShSeqChangeTime ) < 0.2f )
+	{
+		g_PlayerShadow.latched.prevsequence = s_iShPrevSeq;
+		g_PlayerShadow.latched.prevframe = s_flShPrevFrame;
+		g_PlayerShadow.latched.sequencetime = s_flShSeqChangeTime;
+	}
+	else
+	{
+		g_PlayerShadow.latched.prevsequence = targetSeq;
+		g_PlayerShadow.latched.prevframe = ( pCurDesc && pCurDesc->numframes > 1 ) ? s_flShPhase * (float)( pCurDesc->numframes - 1 ) : 0.0f;
+		g_PlayerShadow.latched.sequencetime = 0.0f;
+	}
+
+	gEngfuncs.CL_CreateVisibleEntity( ET_NORMAL, &g_PlayerShadow );
+}
 
 extern "C"
 {
@@ -1011,6 +1306,7 @@ void DLLEXPORT HUD_CreateEntities( void )
 	Beams();
 #endif
 	UpdateFirstPersonBody();
+	UpdateFirstPersonShadow();
 
 	// Add in any game specific objects
 	Game_AddObjects();

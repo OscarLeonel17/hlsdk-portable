@@ -1584,6 +1584,9 @@ void CStudioModelRenderer::StudioRenderFinal_Software( void )
 {
 	int i;
 
+	if( m_pCurrentEntity && m_pCurrentEntity->curstate.renderfx == 25 )
+		return;
+
 	// Note, rendermode set here has effect in SW
 	IEngineStudio.SetupRenderer( 0 ); 
 
@@ -1653,8 +1656,11 @@ void CStudioModelRenderer::StudioRenderFinal_Hardware( void )
 				m_pCurrentEntity->trivial_accept = 0; 
 			}
 
-			IEngineStudio.GL_SetRenderMode( rendermode );
-			IEngineStudio.StudioDrawPoints();
+			if( m_pCurrentEntity->curstate.renderfx != 25 )
+			{
+				IEngineStudio.GL_SetRenderMode( rendermode );
+				IEngineStudio.StudioDrawPoints();
+			}
 			IEngineStudio.GL_StudioDrawShadow();
 		}
 	}

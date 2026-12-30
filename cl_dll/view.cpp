@@ -409,8 +409,8 @@ extern "C" float CL_GetCrowbarSeqDuration( int iSeq, float flFallback )
 	if ( pstudiohdr && iSeq >= 0 && iSeq < pstudiohdr->numseq )
 	{
 		mstudioseqdesc_t *pseqdesc = (mstudioseqdesc_t *)((byte *)pstudiohdr + pstudiohdr->seqindex) + iSeq;
-		if ( pseqdesc->fps > 0.0f && pseqdesc->numframes > 0 )
-			return (float)pseqdesc->numframes / pseqdesc->fps;
+		if ( pseqdesc->fps > 0.0f && pseqdesc->numframes > 1 )
+			return (float)( pseqdesc->numframes - 1 ) / pseqdesc->fps;
 	}
 	return flFallback;
 }
@@ -473,13 +473,13 @@ static float V_GetSeqDuration( studiohdr_t *pstudiohdr, int iSeq, float flFallba
 	if ( !pstudiohdr || iSeq < 0 || iSeq >= pstudiohdr->numseq )
 		return flFallback;
 	mstudioseqdesc_t *pseq = (mstudioseqdesc_t *)( (byte *)pstudiohdr + pstudiohdr->seqindex ) + iSeq;
-	if ( pseq->fps > 0.0f && pseq->numframes > 0 )
-		return (float)pseq->numframes / pseq->fps;
+	if ( pseq->fps > 0.0f && pseq->numframes > 1 )
+		return (float)( pseq->numframes - 1 ) / pseq->fps;
 	return flFallback;
 }
 
-// Duracion util de reproduccion: termina ~1 frame antes de (numframes - 1)
-// para que StudioCalcRotations nunca salte al frame 0 en el ultimo instante
+// Duracion util de reproduccion: corta ~2 frames antes de (numframes - 1)
+// para evitar el frame extra en el cambio de animacion (especialmente a 30-60 FPS).
 static float V_GetSeqPlayDuration( studiohdr_t *pstudiohdr, int iSeq, float flFallback )
 {
 	if ( !pstudiohdr || iSeq < 0 || iSeq >= pstudiohdr->numseq )
@@ -488,11 +488,43 @@ static float V_GetSeqPlayDuration( studiohdr_t *pstudiohdr, int iSeq, float flFa
 	if ( pseq->fps > 0.0f && pseq->numframes > 1 )
 	{
 		float flFrame = 1.0f / pseq->fps;
-		float flMargin = ( flFrame > 0.035f ) ? flFrame : 0.035f;
+		float flMargin = ( flFrame * 2.0f > 0.055f ) ? ( flFrame * 2.0f ) : 0.055f;
 		float flDur = (float)( pseq->numframes - 1 ) / pseq->fps - flMargin;
-		return ( flDur > 0.05f ) ? flDur : 0.05f;
+		return ( flDur > 0.04f ) ? flDur : 0.04f;
 	}
 	return flFallback;
+}
+
+// Overrides manuales en SEGUNDOS exactos para runstart y runend por arma.
+// Deja 0.0f para usar la duracion exacta automatica del .mdl.
+static float V_GetRunSeqSeconds( const char *szVMName, bool bIsEnd, studiohdr_t *pstudiohdr, int iSeq, float flFallback )
+{
+	struct RunTimeOverride { const char *szSubstr; float flStartSec; float flEndSec; };
+	static const RunTimeOverride kRunTimes[] = {
+		{ "v_9mmhandgun", 0.0f, 0.0f },
+		{ "v_357",        0.0f, 0.0f },
+		{ "v_9mmar",      0.0f, 0.0f },
+		{ "v_shotgun",    0.0f, 0.0f },
+		{ "v_crossbow",   0.0f, 0.0f },
+		{ "v_rpg",        0.0f, 0.0f },
+		{ "v_gauss",      0.0f, 0.0f },
+		{ "v_egon",       0.0f, 0.0f },
+		{ "v_hgun",       0.0f, 0.0f },
+	};
+	if ( szVMName && szVMName[0] )
+	{
+		for ( int i = 0; i < (int)( sizeof( kRunTimes ) / sizeof( kRunTimes[0] ) ); i++ )
+		{
+			if ( strstr( szVMName, kRunTimes[i].szSubstr ) )
+			{
+				float flVal = bIsEnd ? kRunTimes[i].flEndSec : kRunTimes[i].flStartSec;
+				if ( flVal > 0.0f )
+					return flVal;
+				break;
+			}
+		}
+	}
+	return V_GetSeqPlayDuration( pstudiohdr, iSeq, flFallback );
 }
 
 static void V_PlayViewAnim( cl_entity_t *view, int iSeq, float flTime )
@@ -822,7 +854,7 @@ static void V_UpdateViewModelAnims( struct ref_params_s *pparams, cl_entity_t *v
 				V_PlayViewAnim( view, iRunStart, pparams->time );
 				s_iRunState = 1;
 				s_flRunAnimStart = pparams->time;
-				s_flRunStateEnd = pparams->time + V_GetSeqPlayDuration( pstudiohdr, iRunStart, 0.35f );
+				s_flRunStateEnd = pparams->time + V_GetRunSeqSeconds( szVMName, false, pstudiohdr, iRunStart, 0.35f );
 			}
 			else
 			{
@@ -868,7 +900,7 @@ static void V_UpdateViewModelAnims( struct ref_params_s *pparams, cl_entity_t *v
 				V_PlayViewAnim( view, iRunEnd, pparams->time );
 				s_iRunState = 3;
 				s_flRunAnimStart = pparams->time;
-				s_flRunStateEnd = pparams->time + V_GetSeqPlayDuration( pstudiohdr, iRunEnd, 0.35f );
+				s_flRunStateEnd = pparams->time + V_GetRunSeqSeconds( szVMName, true, pstudiohdr, iRunEnd, 0.35f );
 			}
 			else
 			{
