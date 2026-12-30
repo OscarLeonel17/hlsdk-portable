@@ -70,6 +70,26 @@ Schedule_t slHCRangeAttack1Fast[] =
 	},
 };
 
+Task_t tlHCFlee[] =
+{
+	{ TASK_STOP_MOVING, (float)0 },
+	{ TASK_FIND_FAR_NODE_COVER_FROM_ENEMY, (float)384 },
+	{ TASK_RUN_PATH, (float)0 },
+	{ TASK_WAIT_FOR_MOVEMENT, (float)0 },
+	{ TASK_WAIT_RANDOM, (float)0.6 },
+};
+
+Schedule_t slHCFlee[] =
+{
+	{
+		tlHCFlee,
+		ARRAYSIZE( tlHCFlee ),
+		bits_COND_NEW_ENEMY,
+		0,
+		"HCFlee"
+	},
+};
+
 class CHeadCrab : public CBaseMonster
 {
 public:
@@ -96,6 +116,16 @@ public:
 	virtual int GetVoicePitch( void ) { return 100; }
 	virtual float GetSoundVolue( void ) { return 1.0; }
 	Schedule_t* GetScheduleOfType ( int Type );
+	Schedule_t* GetSchedule ( void );
+	void Killed( entvars_t *pevAttacker, int iGib );
+	BOOL IsEnemyBackTurned( void );
+
+	virtual int Save( CSave &save );
+	virtual int Restore( CRestore &restore );
+	static TYPEDESCRIPTION m_SaveData[];
+
+	float m_flPanicEndTime;
+	BOOL m_fStealthLunge;
 
 	CUSTOM_SCHEDULES
 
@@ -109,10 +139,19 @@ public:
 
 LINK_ENTITY_TO_CLASS( monster_headcrab, CHeadCrab )
 
+TYPEDESCRIPTION CHeadCrab::m_SaveData[] =
+{
+	DEFINE_FIELD( CHeadCrab, m_flPanicEndTime, FIELD_TIME ),
+	DEFINE_FIELD( CHeadCrab, m_fStealthLunge, FIELD_BOOLEAN ),
+};
+
+IMPLEMENT_SAVERESTORE( CHeadCrab, CBaseMonster )
+
 DEFINE_CUSTOM_SCHEDULES( CHeadCrab )
 {
 	slHCRangeAttack1,
 	slHCRangeAttack1Fast,
+	slHCFlee,
 };
 
 IMPLEMENT_CUSTOM_SCHEDULES( CHeadCrab, CBaseMonster )
@@ -164,9 +203,7 @@ int CHeadCrab::Classify( void )
 }
 
 //=========================================================
-// Center - returns the real center of the headcrab.  The 
-// bounding box is much larger than the actual creature so 
-// this is needed for targeting
+// Center - returns the real center of the headcrab.
 //=========================================================
 Vector CHeadCrab::Center( void )
 {
@@ -179,8 +216,7 @@ Vector CHeadCrab::BodyTarget( const Vector &posSrc )
 }
 
 //=========================================================
-// SetYawSpeed - allows each sequence to have a different
-// turn rate associated with it.
+// SetYawSpeed
 //=========================================================
 void CHeadCrab::SetYawSpeed( void )
 {
@@ -211,8 +247,7 @@ void CHeadCrab::SetYawSpeed( void )
 }
 
 //=========================================================
-// HandleAnimEvent - catches the monster-specific messages
-// that occur when tagged animation frames are played.
+// HandleAnimEvent
 //=========================================================
 void CHeadCrab::HandleAnimEvent( MonsterEvent_t *pEvent )
 {
@@ -222,7 +257,7 @@ void CHeadCrab::HandleAnimEvent( MonsterEvent_t *pEvent )
 		{
 			ClearBits( pev->flags, FL_ONGROUND );
 
-			UTIL_SetOrigin( pev, pev->origin + Vector( 0, 0, 1 ) );// take him off ground so engine doesn't instantly reset onground 
+			UTIL_SetOrigin( pev, pev->origin + Vector( 0, 0, 1 ) );
 			UTIL_MakeVectors( pev->angles );
 
 			Vector vecJumpDir;
@@ -232,23 +267,17 @@ void CHeadCrab::HandleAnimEvent( MonsterEvent_t *pEvent )
 				if( gravity <= 1 )
 					gravity = 1;
 
-				// How fast does the headcrab need to travel to reach that height given gravity?
 				float height = m_hEnemy->pev->origin.z + m_hEnemy->pev->view_ofs.z - pev->origin.z;
 				if( height < 16 )
 					height = 16;
 				float speed = sqrt( 2 * gravity * height );
 				float time = speed / gravity;
 
-				// Scale the sideways velocity to get there at the right time
 				vecJumpDir = m_hEnemy->pev->origin + m_hEnemy->pev->view_ofs - pev->origin;
 				vecJumpDir = vecJumpDir * ( 1.0f / time );
-
-				// Speed to offset gravity at the desired height
 				vecJumpDir.z = speed;
 
-				// Don't jump too far/fast
 				float distance = vecJumpDir.Length();
-
 				if( distance > 650.0f )
 				{
 					vecJumpDir = vecJumpDir * ( 650.0f / distance );
@@ -256,12 +285,11 @@ void CHeadCrab::HandleAnimEvent( MonsterEvent_t *pEvent )
 			}
 			else
 			{
-				// jump hop, don't care where
 				vecJumpDir = Vector( gpGlobals->v_forward.x, gpGlobals->v_forward.y, gpGlobals->v_up.z ) * 350.0f;
 			}
 
 			int iSound = RANDOM_LONG( 0, 2 );
-			if( iSound != 0 )
+			if( iSound != 0 && !m_fStealthLunge )
 				EMIT_SOUND_DYN( edict(), CHAN_VOICE, pAttackSounds[iSound], GetSoundVolue(), ATTN_IDLE, 0, GetVoicePitch() );
 
 			pev->velocity = vecJumpDir;
@@ -289,16 +317,18 @@ void CHeadCrab::Spawn()
 	m_bloodColor		= BLOOD_COLOR_GREEN;
 	pev->effects		= 0;
 	pev->health		= gSkillData.headcrabHealth;
-	pev->view_ofs		= Vector( 0, 0, 20 );// position of the eyes relative to monster's origin.
-	pev->yaw_speed		= 5;//!!! should we put this in the monster's changeanim function since turn rates may vary with state/anim?
-	m_flFieldOfView		= 0.5;// indicates the width of this monster's forward view cone ( as a dotproduct result )
+	pev->view_ofs		= Vector( 0, 0, 20 );
+	pev->yaw_speed		= 5;
+	m_flFieldOfView		= 0.5;
 	m_MonsterState		= MONSTERSTATE_NONE;
+	m_flPanicEndTime	= 0.0f;
+	m_fStealthLunge		= FALSE;
 
 	MonsterInit();
 }
 
 //=========================================================
-// Precache - precaches all resources this monster needs
+// Precache
 //=========================================================
 void CHeadCrab::Precache()
 {
@@ -338,8 +368,7 @@ void CHeadCrab::RunTask( Task_t *pTask )
 }
 
 //=========================================================
-// LeapTouch - this is the headcrab's touch function when it
-// is in the air
+// LeapTouch
 //=========================================================
 void CHeadCrab::LeapTouch( CBaseEntity *pOther )
 {
@@ -358,10 +387,32 @@ void CHeadCrab::LeapTouch( CBaseEntity *pOther )
 	{
 		EMIT_SOUND_DYN( edict(), CHAN_WEAPON, RANDOM_SOUND_ARRAY( pBiteSounds ), GetSoundVolue(), ATTN_IDLE, 0, GetVoicePitch() );
 
-		pOther->TakeDamage( pev, pev, GetDamageAmount(), DMG_SLASH );
+		float flDmg = GetDamageAmount();
+		if( m_fStealthLunge )
+			flDmg *= 1.35f; // emboscada por la espalda
+		m_fStealthLunge = FALSE;
+		pOther->TakeDamage( pev, pev, flDmg, DMG_SLASH );
 	}
 
 	SetTouch( NULL );
+}
+
+//=========================================================
+// IsEnemyBackTurned
+//=========================================================
+BOOL CHeadCrab::IsEnemyBackTurned( void )
+{
+	if( m_hEnemy == 0 )
+		return FALSE;
+
+	Vector vecAng = m_hEnemy->IsPlayer() ? m_hEnemy->pev->v_angle : m_hEnemy->pev->angles;
+	vecAng.x = 0.0f;
+	UTIL_MakeVectors( vecAng );
+	Vector vecToCrab = pev->origin - m_hEnemy->pev->origin;
+	vecToCrab.z = 0.0f;
+	if( vecToCrab.Length() < 0.001f )
+		return FALSE;
+	return ( DotProduct( gpGlobals->v_forward, vecToCrab.Normalize() ) < -0.15f );
 }
 
 //=========================================================
@@ -369,8 +420,24 @@ void CHeadCrab::LeapTouch( CBaseEntity *pOther )
 //=========================================================
 void CHeadCrab::PrescheduleThink( void )
 {
-	// make the crab coo a little bit in combat state
-	if( m_MonsterState == MONSTERSTATE_COMBAT && RANDOM_FLOAT( 0, 5 ) < 0.1f )
+	BOOL bPanic = ( gpGlobals->time < m_flPanicEndTime );
+	BOOL bStealth = ( !bPanic && IsEnemyBackTurned() );
+
+	if( bPanic )
+	{
+		pev->framerate = 1.35f; // huyen asustados rapido
+	}
+	else if( bStealth && m_hEnemy != 0 && ( m_hEnemy->pev->origin - pev->origin ).Length() > 140.0f )
+	{
+		pev->framerate = 0.85f; // se acercan sigilosos cuando das la espalda
+	}
+	else
+	{
+		pev->framerate = 1.0f;
+	}
+
+	// En sigilo no delatan su posicion con ruidos
+	if( !bStealth && !bPanic && m_MonsterState == MONSTERSTATE_COMBAT && RANDOM_FLOAT( 0, 5 ) < 0.1f )
 	{
 		IdleSound();
 	}
@@ -384,7 +451,9 @@ void CHeadCrab::StartTask( Task_t *pTask )
 	{
 	case TASK_RANGE_ATTACK1:
 		{
-			EMIT_SOUND_DYN( edict(), CHAN_WEAPON, pAttackSounds[0], GetSoundVolue(), ATTN_IDLE, 0, GetVoicePitch() );
+			m_fStealthLunge = IsEnemyBackTurned();
+			if( !m_fStealthLunge )
+				EMIT_SOUND_DYN( edict(), CHAN_WEAPON, pAttackSounds[0], GetSoundVolue(), ATTN_IDLE, 0, GetVoicePitch() );
 			m_IdealActivity = ACT_RANGE_ATTACK1;
 			SetTouch( &CHeadCrab::LeapTouch );
 			break;
@@ -401,7 +470,11 @@ void CHeadCrab::StartTask( Task_t *pTask )
 //=========================================================
 BOOL CHeadCrab::CheckRangeAttack1( float flDot, float flDist )
 {
-	if( FBitSet( pev->flags, FL_ONGROUND ) && flDist <= 256 && flDot >= 0.65f )
+	if( gpGlobals->time < m_flPanicEndTime )
+		return FALSE;
+
+	float flMaxLeap = IsEnemyBackTurned() ? 300.0f : 256.0f;
+	if( FBitSet( pev->flags, FL_ONGROUND ) && flDist <= flMaxLeap && flDot >= 0.65f )
 	{
 		return TRUE;
 	}
@@ -414,14 +487,6 @@ BOOL CHeadCrab::CheckRangeAttack1( float flDot, float flDist )
 BOOL CHeadCrab::CheckRangeAttack2( float flDot, float flDist )
 {
 	return FALSE;
-	// BUGBUG: Why is this code here?  There is no ACT_RANGE_ATTACK2 animation.  I've disabled it for now.
-#if 0
-	if( FBitSet( pev->flags, FL_ONGROUND ) && flDist > 64 && flDist <= 256 && flDot >= 0.5f )
-	{
-		return TRUE;
-	}
-	return FALSE;
-#endif
 }
 
 int CHeadCrab::TakeDamage( entvars_t *pevInflictor, entvars_t *pevAttacker, float flDamage, int bitsDamageType )
@@ -435,42 +500,89 @@ int CHeadCrab::TakeDamage( entvars_t *pevInflictor, entvars_t *pevAttacker, floa
 
 #define CRAB_ATTN_IDLE (float)1.5
 
-//=========================================================
-// IdleSound
-//=========================================================
 void CHeadCrab::IdleSound( void )
 {
 	EMIT_SOUND_DYN( edict(), CHAN_VOICE, RANDOM_SOUND_ARRAY( pIdleSounds ), GetSoundVolue(), ATTN_IDLE, 0, GetVoicePitch() );
 }
 
-//=========================================================
-// AlertSound 
-//=========================================================
 void CHeadCrab::AlertSound( void )
 {
+	// Silencioso si se acerca por la espalda
+	if( IsEnemyBackTurned() && gpGlobals->time >= m_flPanicEndTime )
+		return;
+
 	EMIT_SOUND_DYN( edict(), CHAN_VOICE, RANDOM_SOUND_ARRAY( pAlertSounds ), GetSoundVolue(), ATTN_IDLE, 0, GetVoicePitch() );
 }
 
-//=========================================================
-// AlertSound 
-//=========================================================
 void CHeadCrab::PainSound( void )
 {
 	EMIT_SOUND_DYN( edict(), CHAN_VOICE, RANDOM_SOUND_ARRAY( pPainSounds ), GetSoundVolue(), ATTN_IDLE, 0, GetVoicePitch() );
 }
 
-//=========================================================
-// DeathSound 
-//=========================================================
 void CHeadCrab::DeathSound( void )
 {
 	EMIT_SOUND_DYN( edict(), CHAN_VOICE, RANDOM_SOUND_ARRAY( pDeathSounds ), GetSoundVolue(), ATTN_IDLE, 0, GetVoicePitch() );
+}
+
+void CHeadCrab::Killed( entvars_t *pevAttacker, int iGib )
+{
+	// Al morir, los headcrabs cercanos que lo ven/oyen entran en panico y huyen como de un Bullsquid
+	CBaseEntity *pOther = NULL;
+	while( ( pOther = UTIL_FindEntityInSphere( pOther, pev->origin, 520.0f ) ) != NULL )
+	{
+		if( pOther == this || !pOther->IsAlive() )
+			continue;
+		if( !FClassnameIs( pOther->pev, "monster_headcrab" ) && !FClassnameIs( pOther->pev, "monster_babycrab" ) )
+			continue;
+
+		float flDist = ( pOther->pev->origin - pev->origin ).Length();
+		BOOL bCanSee = FALSE;
+		if( flDist <= 280.0f )
+		{
+			bCanSee = TRUE;
+		}
+		else
+		{
+			TraceResult tr;
+			UTIL_TraceLine( pOther->pev->origin + pOther->pev->view_ofs, Center(), ignore_monsters, ENT( pOther->pev ), &tr );
+			if( tr.flFraction == 1.0f )
+				bCanSee = TRUE;
+		}
+
+		if( bCanSee )
+		{
+			CHeadCrab *pCrab = (CHeadCrab *)pOther;
+			pCrab->m_flPanicEndTime = gpGlobals->time + RANDOM_FLOAT( 5.0f, 8.0f );
+			pCrab->m_fStealthLunge = FALSE;
+			if( pevAttacker && !FNullEnt( pevAttacker ) )
+				pCrab->m_hEnemy = CBaseEntity::Instance( pevAttacker );
+			pCrab->PainSound();
+		}
+	}
+
+	CBaseMonster::Killed( pevAttacker, iGib );
+}
+
+Schedule_t *CHeadCrab::GetSchedule( void )
+{
+	if( gpGlobals->time < m_flPanicEndTime && m_hEnemy != 0 )
+	{
+		return GetScheduleOfType( SCHED_TAKE_COVER_FROM_ENEMY );
+	}
+
+	return CBaseMonster::GetSchedule();
 }
 
 Schedule_t *CHeadCrab::GetScheduleOfType( int Type )
 {
 	switch( Type )
 	{
+		case SCHED_TAKE_COVER_FROM_ENEMY:
+		{
+			if( gpGlobals->time < m_flPanicEndTime )
+				return &slHCFlee[0];
+		}
+		break;
 		case SCHED_RANGE_ATTACK1:
 		{
 			return &slHCRangeAttack1[0];
@@ -504,7 +616,7 @@ void CBabyCrab::Spawn( void )
 	pev->renderamt = 192;
 	UTIL_SetSize( pev, Vector( -12, -12, 0 ), Vector( 12, 12, 24 ) );
 	
-	pev->health = gSkillData.headcrabHealth * 0.25f;	// less health than full grown
+	pev->health = gSkillData.headcrabHealth * 0.25f;
 }
 
 void CBabyCrab::Precache( void )
@@ -520,12 +632,14 @@ void CBabyCrab::SetYawSpeed( void )
 
 BOOL CBabyCrab::CheckRangeAttack1( float flDot, float flDist )
 {
+	if( gpGlobals->time < m_flPanicEndTime )
+		return FALSE;
+
 	if( pev->flags & FL_ONGROUND )
 	{
 		if( pev->groundentity && ( pev->groundentity->v.flags & ( FL_CLIENT | FL_MONSTER ) ) )
 			return TRUE;
 
-		// A little less accurate, but jump from closer
 		if( flDist <= 180.0f && flDot >= 0.55f )
 			return TRUE;
 	}
@@ -537,7 +651,7 @@ Schedule_t *CBabyCrab::GetScheduleOfType( int Type )
 {
 	switch( Type )
 	{
-		case SCHED_FAIL:	// If you fail, try to jump!
+		case SCHED_FAIL:
 			if( m_hEnemy != 0 )
 				return slHCRangeAttack1Fast;
 		break;

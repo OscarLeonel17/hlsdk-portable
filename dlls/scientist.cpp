@@ -1008,15 +1008,41 @@ Schedule_t *CScientist::GetSchedule( void )
 		TrySmellTalk();
 		break;
 	case MONSTERSTATE_COMBAT:
-		if( HasConditions( bits_COND_NEW_ENEMY ) )
-			return slFear;					// Point and scream!
-		if( HasConditions( bits_COND_SEE_ENEMY ) )
-			return slScientistCover;		// Take Cover
+		{
+			// Si esta acorralado sin escapatoria (muy poca vida o enemigo encima con pared atras), acepta su destino
+			if( m_hEnemy != 0 )
+			{
+				float flEDist = ( m_hEnemy->pev->origin - pev->origin ).Length();
+				BOOL bCornered = FALSE;
+				if( flEDist < 120.0f )
+				{
+					Vector vecAway = pev->origin - m_hEnemy->pev->origin;
+					vecAway.z = 0.0f;
+					if( vecAway.Length() > 0.001f )
+					{
+						TraceResult tr;
+						UTIL_TraceHull( pev->origin, pev->origin + vecAway.Normalize() * 96.0f, dont_ignore_monsters, human_hull, ENT( pev ), &tr );
+						if( tr.flFraction < 0.45f )
+							bCornered = TRUE;
+					}
+				}
+				if( bCornered || pev->health <= 8.0f )
+				{
+					if( FOkToSpeak() )
+						PlaySentence( "SC_SCREAM", 4, VOL_NORM, ATTN_NORM );
+					return GetScheduleOfType( SCHED_COWER ); // acepta su destino
+				}
+			}
 
-		if( HasConditions( bits_COND_HEAR_SOUND ) )
-			return slTakeCoverFromBestSound;	// Cower and panic from the scary sound!
+			if( HasConditions( bits_COND_NEW_ENEMY ) )
+				return slFear;					// Grita y reacciona
+			if( HasConditions( bits_COND_SEE_ENEMY ) )
+				return slScientistCover;		// Corre a cubrirse inmediatamente
+			if( HasConditions( bits_COND_HEAR_SOUND ) )
+				return slTakeCoverFromBestSound;	// Huye del sonido peligroso
 
-		return slScientistCover;			// Run & Cower
+			return slScientistCover;			// Correr siempre ante cualquier amenaza
+		}
 		break;
 	default:
 		break;

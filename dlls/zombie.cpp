@@ -44,6 +44,16 @@ public:
 	int IgnoreConditions( void );
 
 	float m_flNextFlinch;
+	BOOL  m_bEnraged;
+	BOOL  m_bPlayingThriller;
+	int   m_iThrillerSeq;
+	float m_flThrillerEnd;
+
+	void PrescheduleThink( void );
+	void TraceAttack( entvars_t *pevAttacker, float flDamage, Vector vecDir, TraceResult *ptr, int bitsDamageType );
+	void TriggerEnrage( void );
+	void StartThriller( void );
+	void StopThriller( void );
 
 	void PainSound( void );
 	void AlertSound( void );
@@ -132,22 +142,136 @@ void CZombie::SetYawSpeed( void )
 	pev->yaw_speed = ys;
 }
 
+void CZombie::TriggerEnrage( void )
+{
+	if( m_bEnraged || !IsAlive() )
+		return;
+
+	m_bEnraged = TRUE;
+	if( !m_bPlayingThriller )
+		pev->framerate = 1.75f;
+
+	// CHAN_AUTO para no cortar los demas sonidos del zombie
+	EMIT_SOUND_DYN( ENT( pev ), CHAN_AUTO, "zombie/zombie_enrage.wav", 1.0f, ATTN_NORM, 0, PITCH_NORM );
+}
+
+void CZombie::StartThriller( void )
+{
+	if( !IsAlive() || m_bPlayingThriller )
+		return;
+
+	if( m_iThrillerSeq < 0 )
+		m_iThrillerSeq = LookupSequence( "thriller" );
+	if( m_iThrillerSeq < 0 )
+		return;
+
+	m_bPlayingThriller = TRUE;
+	pev->sequence = m_iThrillerSeq;
+	pev->frame = 0;
+	ResetSequenceInfo();
+	pev->framerate = 1.0f;
+	m_MonsterState = MONSTERSTATE_SCRIPT;
+	RouteClear();
+	m_movementGoal = MOVEGOAL_NONE;
+	m_flThrillerEnd = gpGlobals->time + 20.0f;
+}
+
+void CZombie::StopThriller( void )
+{
+	if( !m_bPlayingThriller )
+		return;
+
+	m_bPlayingThriller = FALSE;
+	if( IsAlive() )
+	{
+		m_MonsterState = MONSTERSTATE_ALERT;
+		m_Activity = ACT_RESET;
+		SetActivity( ACT_IDLE );
+		pev->framerate = m_bEnraged ? 1.75f : 1.0f;
+	}
+}
+
+void CZombie::PrescheduleThink( void )
+{
+	CBaseMonster::PrescheduleThink();
+
+	if( !IsAlive() )
+		return;
+
+	if( !m_bEnraged && pev->max_health > 0.0f && pev->health <= pev->max_health * 0.45f )
+		TriggerEnrage();
+
+	if( m_bPlayingThriller )
+	{
+		// Cancela thriller si se mueve o termina la animacion
+		if( pev->velocity.Length2D() > 15.0f || m_fSequenceFinished || gpGlobals->time >= m_flThrillerEnd )
+		{
+			StopThriller();
+		}
+		else
+		{
+			pev->sequence = m_iThrillerSeq;
+			pev->framerate = 1.0f;
+		}
+		return;
+	}
+
+	if( m_bEnraged )
+		pev->framerate = 1.75f;
+}
+
+void CZombie::TraceAttack( entvars_t *pevAttacker, float flDamage, Vector vecDir, TraceResult *ptr, int bitsDamageType )
+{
+	if( m_bPlayingThriller )
+		StopThriller();
+
+	// En furia resiste cabeza y cuerpo (excepto fuego, que lo evapora)
+	if( m_bEnraged && !( bitsDamageType & DMG_BURN ) && ptr && ( ptr->iHitgroup == HITGROUP_HEAD || ptr->iHitgroup == HITGROUP_CHEST || ptr->iHitgroup == HITGROUP_STOMACH ) )
+	{
+		flDamage *= 0.45f;
+	}
+
+	CBaseMonster::TraceAttack( pevAttacker, flDamage, vecDir, ptr, bitsDamageType );
+}
+
 int CZombie::TakeDamage( entvars_t *pevInflictor, entvars_t *pevAttacker, float flDamage, int bitsDamageType )
 {
-	// Take 30% damage from bullets
-	if( bitsDamageType == DMG_BULLET )
+	if( m_bPlayingThriller )
+		StopThriller();
+
+	BOOL bIsFire = ( bitsDamageType & DMG_BURN ) != 0;
+
+	if( bIsFire )
 	{
-		Vector vecDir = pev->origin - ( pevInflictor->absmin + pevInflictor->absmax ) * 0.5f;
-		vecDir = vecDir.Normalize();
-		float flForce = DamageForce( flDamage );
-		pev->velocity = pev->velocity + vecDir * flForce;
-		flDamage *= 0.3f;
+		// El fuego lo evapora sin importar su resistencia o agresividad
+		flDamage *= 2.5f;
+	}
+	else
+	{
+		// Take 30% damage from bullets
+		if( bitsDamageType == DMG_BULLET && pevInflictor )
+		{
+			Vector vecDir = pev->origin - ( pevInflictor->absmin + pevInflictor->absmax ) * 0.5f;
+			vecDir = vecDir.Normalize();
+			float flForce = DamageForce( flDamage );
+			pev->velocity = pev->velocity + vecDir * flForce;
+			flDamage *= 0.3f;
+		}
+
+		if( m_bEnraged )
+			flDamage *= 0.50f;
 	}
 
 	// HACK HACK -- until we fix this.
 	if( IsAlive() )
 		PainSound();
-	return CBaseMonster::TakeDamage( pevInflictor, pevAttacker, flDamage, bitsDamageType );
+
+	int iRet = CBaseMonster::TakeDamage( pevInflictor, pevAttacker, flDamage, bitsDamageType );
+
+	if( !m_bEnraged && IsAlive() && pev->max_health > 0.0f && pev->health <= pev->max_health * 0.45f )
+		TriggerEnrage();
+
+	return iRet;
 }
 
 void CZombie::PainSound( void )
@@ -204,9 +328,12 @@ void CZombie::HandleAnimEvent( MonsterEvent_t *pEvent )
 		{
 			// do stuff for this event.
 			//ALERT( at_console, "Slash right!\n" );
-			CBaseEntity *pHurt = CheckTraceHullAttack( 70, gSkillData.zombieDmgOneSlash, DMG_SLASH );
+			float flDmgR = m_bEnraged ? ( gSkillData.zombieDmgOneSlash * 2.0f ) : gSkillData.zombieDmgOneSlash;
+			CBaseEntity *pHurt = CheckTraceHullAttack( 70, flDmgR, DMG_SLASH );
 			if( pHurt )
 			{
+				if( !pHurt->IsAlive() )
+					StartThriller();
 				if( pHurt->pev->flags & ( FL_MONSTER | FL_CLIENT ) )
 				{
 					pHurt->pev->punchangle.z = -18;
@@ -227,9 +354,12 @@ void CZombie::HandleAnimEvent( MonsterEvent_t *pEvent )
 		{
 			// do stuff for this event.
 			//ALERT( at_console, "Slash left!\n" );
-			CBaseEntity *pHurt = CheckTraceHullAttack( 70, gSkillData.zombieDmgOneSlash, DMG_SLASH );
+			float flDmgL = m_bEnraged ? ( gSkillData.zombieDmgOneSlash * 2.0f ) : gSkillData.zombieDmgOneSlash;
+			CBaseEntity *pHurt = CheckTraceHullAttack( 70, flDmgL, DMG_SLASH );
 			if( pHurt )
 			{
+				if( !pHurt->IsAlive() )
+					StartThriller();
 				if( pHurt->pev->flags & ( FL_MONSTER | FL_CLIENT ) )
 				{
 					pHurt->pev->punchangle.z = 18;
@@ -248,9 +378,12 @@ void CZombie::HandleAnimEvent( MonsterEvent_t *pEvent )
 		case ZOMBIE_AE_ATTACK_BOTH:
 		{
 			// do stuff for this event.
-			CBaseEntity *pHurt = CheckTraceHullAttack( 70, gSkillData.zombieDmgBothSlash, DMG_SLASH );
+			float flDmgB = m_bEnraged ? ( gSkillData.zombieDmgBothSlash * 2.0f ) : gSkillData.zombieDmgBothSlash;
+			CBaseEntity *pHurt = CheckTraceHullAttack( 70, flDmgB, DMG_SLASH );
 			if( pHurt )
 			{
+				if( !pHurt->IsAlive() )
+					StartThriller();
 				if( pHurt->pev->flags & ( FL_MONSTER | FL_CLIENT ) )
 				{
 					pHurt->pev->punchangle.x = 5;
@@ -285,6 +418,11 @@ void CZombie::Spawn()
 	pev->movetype		= MOVETYPE_STEP;
 	m_bloodColor		= BLOOD_COLOR_GREEN;
 	pev->health		= gSkillData.zombieHealth;
+	pev->max_health		= gSkillData.zombieHealth;
+	m_bEnraged		= FALSE;
+	m_bPlayingThriller	= FALSE;
+	m_iThrillerSeq		= LookupSequence( "thriller" );
+	m_flThrillerEnd		= 0.0f;
 	pev->view_ofs		= VEC_VIEW;// position of the eyes relative to monster's origin.
 	m_flFieldOfView		= 0.5;// indicates the width of this monster's forward view cone ( as a dotproduct result )
 	m_MonsterState		= MONSTERSTATE_NONE;
@@ -311,6 +449,7 @@ void CZombie::Precache()
 	PRECACHE_SOUND ("zombie/zo_death3.wav");
 	PRECACHE_SOUND ("zombie/zo_death4.wav");
 	PRECACHE_SOUND ("zombie/zo_death5.wav");
+	PRECACHE_SOUND ("zombie/zombie_enrage.wav");
 
 
 }

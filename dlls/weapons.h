@@ -19,7 +19,17 @@
 #include "effects.h"
 
 class CBasePlayer;
+class CLaserSpot;
 extern int gmsgWeapPickup;
+#if !CLIENT_DLL
+void Fire_EnsurePrecache( void );
+BOOL Fire_IsExplosiveBarrel( CBaseEntity *pEnt );
+void Fire_IgniteBarrel( CBaseEntity *pBarrel, CBasePlayer *pAttacker );
+void Fire_IgniteNPC( CBaseEntity *pVictim, CBasePlayer *pAttacker, float flDuration = 30.0f, BOOL bExplodeCorpse = FALSE );
+void Fire_IgnitePlayer( CBasePlayer *pPlayer, CBaseEntity *pAttacker );
+void Fire_SpawnFloorFire( const Vector &vecPos, CBasePlayer *pAttacker, float flDuration = 10.0f, BOOL bCanBurnPlayer = FALSE );
+void Fire_SpawnBurstAt( const Vector &vecPos, float flRadius, CBasePlayer *pAttacker, BOOL bExplodeCorpse = FALSE );
+#endif
 
 void DeactivateSatchels( CBasePlayer *pOwner );
 
@@ -540,9 +550,13 @@ public:
 	void Holster( int skiplocal = 0 );
 	void Reload( void );
 	void WeaponIdle( void );
+	void ItemPostFrame( void );
+	void UpdateSpot( void );
 	float m_flSoundDelay;
 
 	BOOL m_fInZoom;// don't save this. 
+	CLaserSpot *m_pSpot;
+	int m_fSpotActive; 
 
 	virtual BOOL UseDecrement( void )
 	{ 
@@ -739,6 +753,7 @@ public:
 	int m_iTrail;
 	float m_flIgniteTime;
 	EHANDLE m_hLauncher; // handle back to the launcher that fired me. 
+	BOOL m_bDirectShot; 
 };
 
 class CGauss : public CBasePlayerWeapon

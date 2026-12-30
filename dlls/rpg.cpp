@@ -118,6 +118,11 @@ CRpgRocket *CRpgRocket::CreateRpgRocket( Vector vecOrigin, Vector vecAngles, CBa
 
 void CRpgRocket::Explode( TraceResult *pTrace, int bitsDamageType )
 {
+	BOOL bDirect = m_bDirectShot;
+	Vector vecExpPos = ( pTrace && pTrace->flFraction < 1.0f ) ? ( pTrace->vecEndPos + pTrace->vecPlaneNormal * 8.0f ) : pev->origin;
+	CBaseEntity *pOwnerEnt = pev->owner ? CBaseEntity::Instance( pev->owner ) : NULL;
+	CBasePlayer *pOwnerPlr = ( pOwnerEnt && pOwnerEnt->IsPlayer() ) ? (CBasePlayer *)pOwnerEnt : NULL;
+
 	if( CRpg *pLauncher = GetLauncher())
 	{
 		// my launcher is still around, tell it I'm dead.
@@ -128,6 +133,61 @@ void CRpgRocket::Explode( TraceResult *pTrace, int bitsDamageType )
 	STOP_SOUND( edict(), CHAN_VOICE, "weapons/rocket1.wav" );
 
 	CGrenade::Explode( pTrace, bitsDamageType );
+
+	if( bDirect )
+	{
+		// Trazar al piso para el centro del incendio (15 segundos)
+		TraceResult trFloor;
+		UTIL_TraceLine( vecExpPos + Vector( 0, 0, 24.0f ), vecExpPos - Vector( 0, 0, 128.0f ), ignore_monsters, edict(), &trFloor );
+		Vector vecCenter = ( trFloor.flFraction < 1.0f ) ? ( trFloor.vecEndPos + Vector( 0, 0, 10.0f ) ) : vecExpPos;
+		Fire_SpawnFloorFire( vecCenter, pOwnerPlr, 15.0f, TRUE );
+
+		// Anillo de llamas en el piso alrededor de la explosion
+		const float flOffsets[6][2] = {
+			{  68.0f,   0.0f },
+			{ -68.0f,   0.0f },
+			{  34.0f,  59.0f },
+			{ -34.0f,  59.0f },
+			{  34.0f, -59.0f },
+			{ -34.0f, -59.0f }
+		};
+		for( int i = 0; i < 6; i++ )
+		{
+			Vector vecRing = vecCenter + Vector( flOffsets[i][0], flOffsets[i][1], 24.0f );
+			TraceResult trR;
+			UTIL_TraceLine( vecRing, vecRing - Vector( 0, 0, 128.0f ), ignore_monsters, edict(), &trR );
+			if( trR.flFraction < 1.0f )
+				Fire_SpawnFloorFire( trR.vecEndPos + Vector( 0, 0, 10.0f ), pOwnerPlr, 15.0f, TRUE );
+		}
+
+		// Prender NPCs, barriles y jugador si la explosion los alcanza
+		CBaseEntity *pHit = NULL;
+		while( ( pHit = UTIL_FindEntityInSphere( pHit, vecExpPos, 220.0f ) ) != NULL )
+		{
+			if( !pHit->IsAlive() )
+				continue;
+
+			if( pHit->IsPlayer() )
+			{
+				if( ( pHit->pev->origin - vecExpPos ).Length() <= 140.0f )
+					Fire_IgnitePlayer( (CBasePlayer *)pHit, pOwnerPlr );
+				continue;
+			}
+
+			if( Fire_IsExplosiveBarrel( pHit ) )
+			{
+				Fire_IgniteBarrel( pHit, pOwnerPlr );
+				continue;
+			}
+
+			if( !pHit->MyMonsterPointer() )
+				continue;
+			if( pOwnerPlr && pOwnerPlr->IRelationship( pHit ) == R_AL )
+				continue;
+
+			Fire_IgniteNPC( pHit, pOwnerPlr, 30.0f, FALSE );
+		}
+	}
 }
 
 CRpg *CRpgRocket::GetLauncher( void )
@@ -187,6 +247,7 @@ void CRpgRocket::Precache( void )
 	PRECACHE_MODEL( "models/rpgrocket.mdl" );
 	m_iTrail = PRECACHE_MODEL( "sprites/smoke.spr" );
 	PRECACHE_SOUND( "weapons/rocket1.wav" );
+	Fire_EnsurePrecache();
 }
 
 void CRpgRocket::IgniteThink( void )
@@ -385,6 +446,9 @@ void CRpg::Precache( void )
 
 	PRECACHE_SOUND( "weapons/rocketfire1.wav" );
 	PRECACHE_SOUND( "weapons/glauncher.wav" ); // alternative fire sound
+#if !CLIENT_DLL
+	Fire_EnsurePrecache();
+#endif
 
 	m_usRpg = PRECACHE_EVENT( 1, "events/rpg.sc" );
 }
@@ -471,6 +535,7 @@ void CRpg::PrimaryAttack()
 		Vector vecSrc = m_pPlayer->GetGunPosition() + gpGlobals->v_forward * 16.0f + gpGlobals->v_right * 8.0f + gpGlobals->v_up * -8.0f;
 
 		CRpgRocket *pRocket = CRpgRocket::CreateRpgRocket( vecSrc, m_pPlayer->pev->v_angle, m_pPlayer, this );
+		pRocket->m_bDirectShot = ( !m_fSpotActive ) ? TRUE : FALSE;
 
 		UTIL_MakeVectors( m_pPlayer->pev->v_angle );// RpgRocket::Create stomps on globals, so remake.
 		pRocket->pev->velocity = pRocket->pev->velocity + gpGlobals->v_forward * DotProduct( m_pPlayer->pev->velocity, gpGlobals->v_forward );

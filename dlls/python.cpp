@@ -175,24 +175,16 @@ void CPython::Precache( void )
 	PRECACHE_SOUND( "weapons/357_shot1.wav" );
 	PRECACHE_SOUND( "weapons/357_shot2.wav" );
 
+#if !CLIENT_DLL
+	UTIL_PrecacheOther( "laser_spot" );
+	Fire_EnsurePrecache();
+#endif
 	m_usFirePython = PRECACHE_EVENT( 1, "events/python.sc" );
 }
 
 BOOL CPython::Deploy()
 {
-#if CLIENT_DLL
-	if( bIsMultiplayer() )
-#else
-	if( g_pGameRules->IsMultiplayer() )
-#endif
-	{
-		// enable laser sight geometry.
-		pev->body = 1;
-	}
-	else
-	{
-		pev->body = 0;
-	}
+	pev->body = m_fSpotActive ? 1 : 0;
 
 	return DefaultDeploy( "models/v_357.mdl", "models/p_357.mdl", PythonSeq( "draw", PYTHON_DRAW ), "python", UseDecrement(), pev->body );
 }
@@ -203,8 +195,17 @@ void CPython::Holster( int skiplocal /* = 0 */ )
 
 	if( m_fInZoom )
 	{
-		SecondaryAttack();
+		m_fInZoom = FALSE;
+		m_pPlayer->pev->fov = m_pPlayer->m_iFOV = 0;
 	}
+
+#if !CLIENT_DLL
+	if( m_pSpot )
+	{
+		m_pSpot->Killed( NULL, GIB_NEVER );
+		m_pSpot = NULL;
+	}
+#endif
 
 	m_pPlayer->m_flNextAttack = UTIL_WeaponTimeBase() + 1.0f;
 	m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + UTIL_SharedRandomFloat( m_pPlayer->random_seed, 10.0f, 15.0f );
@@ -213,27 +214,19 @@ void CPython::Holster( int skiplocal /* = 0 */ )
 
 void CPython::SecondaryAttack( void )
 {
-#if CLIENT_DLL
-	if( !bIsMultiplayer() )
-#else
-	if( !g_pGameRules->IsMultiplayer() )
+	m_fSpotActive = !m_fSpotActive;
+	pev->body = m_fSpotActive ? 1 : 0;
+
+#if !CLIENT_DLL
+	if( !m_fSpotActive && m_pSpot )
+	{
+		m_pSpot->Killed( NULL, GIB_NEVER );
+		m_pSpot = NULL;
+	}
 #endif
-	{
-		return;
-	}
 
-	if( m_pPlayer->pev->fov != 0 )
-	{
-		m_fInZoom = FALSE;
-		m_pPlayer->pev->fov = m_pPlayer->m_iFOV = 0;  // 0 means reset to default fov
-	}
-	else if( m_pPlayer->pev->fov != 40 )
-	{
-		m_fInZoom = TRUE;
-		m_pPlayer->pev->fov = m_pPlayer->m_iFOV = 40;
-	}
-
-	m_flNextSecondaryAttack = UTIL_WeaponTimeBase() + 0.5f;
+	UpdateSpot();
+	m_flNextSecondaryAttack = UTIL_WeaponTimeBase() + 0.25f;
 }
 
 void CPython::PrimaryAttack()
@@ -277,6 +270,25 @@ void CPython::PrimaryAttack()
 	Vector vecDir;
 	vecDir = m_pPlayer->FireBulletsPlayer( 1, vecSrc, vecAiming, VECTOR_CONE_1DEGREES, 8192, BULLET_PLAYER_357, 0, 0, m_pPlayer->pev, m_pPlayer->random_seed );
 
+#if !CLIENT_DLL
+	if( m_fSpotActive )
+	{
+		TraceResult trBurn;
+		UTIL_TraceLine( vecSrc, vecSrc + vecAiming * 8192.0f, dont_ignore_monsters, ENT( m_pPlayer->pev ), &trBurn );
+		if( trBurn.flFraction < 1.0f && trBurn.pHit )
+		{
+			CBaseEntity *pHit = CBaseEntity::Instance( trBurn.pHit );
+			if( pHit && pHit != m_pPlayer )
+			{
+				if( Fire_IsExplosiveBarrel( pHit ) )
+					Fire_IgniteBarrel( pHit, m_pPlayer );
+				else if( pHit->MyMonsterPointer() && m_pPlayer->IRelationship( pHit ) != R_AL )
+					Fire_IgniteNPC( pHit, m_pPlayer, 30.0f, TRUE );
+			}
+		}
+	}
+#endif
+
 	int flags;
 #if CLIENT_WEAPONS
 	flags = FEV_NOTHOST;
@@ -313,15 +325,51 @@ void CPython::Reload( void )
 #else
 	bUseScope = g_pGameRules->IsMultiplayer();
 #endif
+#if !CLIENT_DLL
+	if( m_pSpot && m_fSpotActive )
+	{
+		m_pSpot->Suspend( 2.1f );
+		m_flNextSecondaryAttack = UTIL_WeaponTimeBase() + 2.1f;
+	}
+#endif
 	if( DefaultReload( PYTHON_MAX_CLIP, PythonSeq( "reload", PYTHON_RELOAD ), 2.0f, bUseScope ) )
 	{
 		m_flSoundDelay = 1.5f;
 	}
 }
 
+void CPython::UpdateSpot( void )
+{
+#if !CLIENT_DLL
+	if( m_fSpotActive )
+	{
+		if( !m_pPlayer || m_pPlayer->pev->viewmodel == 0 )
+			return;
+
+		if( !m_pSpot )
+			m_pSpot = CLaserSpot::CreateSpot();
+
+		UTIL_MakeVectors( m_pPlayer->pev->v_angle );
+		Vector vecSrc = m_pPlayer->GetGunPosition();
+		Vector vecAiming = gpGlobals->v_forward;
+
+		TraceResult tr;
+		UTIL_TraceLine( vecSrc, vecSrc + vecAiming * 8192.0f, dont_ignore_monsters, ENT( m_pPlayer->pev ), &tr );
+		UTIL_SetOrigin( m_pSpot->pev, tr.vecEndPos );
+	}
+#endif
+}
+
+void CPython::ItemPostFrame( void )
+{
+	UpdateSpot();
+	CBasePlayerWeapon::ItemPostFrame();
+}
+
 void CPython::WeaponIdle( void )
 {
 	ResetEmptySound();
+	UpdateSpot();
 
 	m_pPlayer->GetAutoaimVector( AUTOAIM_10DEGREES );
 

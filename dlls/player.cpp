@@ -211,8 +211,8 @@ static float Player_GetCrowbarSeqDuration( int iSeq, float flFallback )
 					int count = ( phdr->numseq < 32 ) ? phdr->numseq : 32;
 					for( int i = 0; i < count; i++ )
 					{
-						if( pseq[i].fps > 0.0f && pseq[i].numframes > 0 )
-							s_flDurations[i] = (float)pseq[i].numframes / pseq[i].fps;
+						if( pseq[i].fps > 0.0f && pseq[i].numframes > 1 )
+							s_flDurations[i] = (float)( pseq[i].numframes - 1 ) / pseq[i].fps;
 					}
 				}
 			}
@@ -1012,6 +1012,74 @@ void Player_DoKick( CBasePlayer *pPlayer )
 		}
 	}
 
+	// 1b. PATEAR SATCHEL CHARGES Y GIBS (funciona en patada normal y kickdown)
+	{
+		Vector vecObjSearch = bKickDown
+			? ( vecPlayerOrg + vecFwdFlat * 22.0f + Vector( 0, 0, -10.0f ) )
+			: ( vecPlayerOrg + vecFwdFlat * 28.0f + Vector( 0, 0, 12.0f ) );
+		float flObjRadius = bKickDown ? 115.0f : 125.0f;
+
+		CBaseEntity *pObj = NULL;
+		while( ( pObj = UTIL_FindEntityInSphere( pObj, vecObjSearch, flObjRadius ) ) != NULL )
+		{
+			BOOL bIsSatchel = FClassnameIs( pObj->pev, "monster_satchel" );
+			BOOL bIsGib = FClassnameIs( pObj->pev, "gib" );
+			if( !bIsSatchel && !bIsGib )
+				continue;
+			if( pObj->pev->effects & EF_NODRAW )
+				continue;
+			if( bIsGib && pObj->pev->rendermode == kRenderTransTexture && pObj->pev->renderamt < 40 )
+				continue;
+
+			Vector vecToO = pObj->pev->origin - vecPlayerOrg;
+			Vector vecToOFlat = Vector( vecToO.x, vecToO.y, 0.0f );
+			float flODist2D = vecToOFlat.Length();
+			float flODot = ( flODist2D > 0.001f ) ? DotProduct( vecToOFlat / flODist2D, vecFwdFlat ) : 1.0f;
+
+			if( !bKickDown )
+			{
+				if( flODot < 0.05f && !( flODist2D < 56.0f && flODot >= -0.25f ) )
+					continue;
+			}
+			else
+			{
+				if( flODist2D > 95.0f || ( flODist2D > 42.0f && flODot < -0.10f ) )
+					continue;
+			}
+
+			if( bIsSatchel )
+			{
+				// Preservar pev->owner para que tu detonador siga funcionando
+				Vector vecKickDir = vecFwdAim;
+				if( vecKickDir.z < 0.25f )
+					vecKickDir.z = 0.25f;
+				vecKickDir = vecKickDir.Normalize();
+				pObj->pev->movetype = MOVETYPE_BOUNCE;
+				pObj->pev->flags &= ~FL_ONGROUND;
+				pObj->pev->velocity = vecKickDir * ( bHasBattery ? 680.0f : 520.0f );
+				pObj->pev->avelocity = Vector( RANDOM_FLOAT( -180.0f, 180.0f ), RANDOM_FLOAT( -240.0f, 240.0f ), RANDOM_FLOAT( -180.0f, 180.0f ) );
+				pObj->pev->origin.z += 4.0f;
+				bHitSomething = TRUE;
+			}
+			else
+			{
+				// Gibs (cabezas, piernas, organos, partes alien) -> pateables con dispersion y giro
+				Vector vecKickDir = vecFwdAim;
+				vecKickDir.x += RANDOM_FLOAT( -0.10f, 0.10f );
+				vecKickDir.y += RANDOM_FLOAT( -0.10f, 0.10f );
+				if( vecKickDir.z < 0.28f )
+					vecKickDir.z = 0.28f;
+				vecKickDir = vecKickDir.Normalize();
+				pObj->pev->movetype = MOVETYPE_BOUNCE;
+				pObj->pev->flags &= ~FL_ONGROUND;
+				pObj->pev->velocity = vecKickDir * ( bHasBattery ? RANDOM_FLOAT( 560.0f, 760.0f ) : RANDOM_FLOAT( 380.0f, 540.0f ) );
+				pObj->pev->avelocity = Vector( RANDOM_FLOAT( -480.0f, 480.0f ), RANDOM_FLOAT( -480.0f, 480.0f ), RANDOM_FLOAT( -480.0f, 480.0f ) );
+				pObj->pev->origin.z += 2.0f;
+				bHitSomething = TRUE;
+			}
+		}
+	}
+
 	// 2. Golpe en cono frontal cerrado (sin pegar de lejos ni muy de costado)
 	CBaseEntity *pHitList[16];
 	int iHitCount = 0;
@@ -1359,13 +1427,53 @@ static float Player_GetModelSeqDuration( const char *szModel, int iSeq, float fl
 			    phdr->seqindex + phdr->numseq * (int)sizeof( mstudioseqdesc_t ) <= iLen )
 			{
 				mstudioseqdesc_t *pseq = (mstudioseqdesc_t *)( pFile + phdr->seqindex );
-				if( pseq[iSeq].fps > 0.0f && pseq[iSeq].numframes > 0 )
-					flDur = (float)pseq[iSeq].numframes / pseq[iSeq].fps;
+				if( pseq[iSeq].fps > 0.0f && pseq[iSeq].numframes > 1 )
+				{
+					float flFrame = 1.0f / pseq[iSeq].fps;
+					float flMargin = ( flFrame * 1.5f > 0.05f ) ? ( flFrame * 1.5f ) : 0.05f;
+					flDur = (float)( pseq[iSeq].numframes - 1 ) / pseq[iSeq].fps - flMargin;
+					if( flDur < 0.05f )
+						flDur = 0.05f;
+				}
 			}
 		}
 		FREE_FILE( pFile );
 	}
 	return flDur;
+}
+
+// Si quieres fijar el holster en SEGUNDOS exactos por arma, cambia 0.0f por tu tiempo (ej: 0.45f).
+// Con 0.0f usa la duracion exacta automatica del .mdl (sin el frame extra).
+static float Player_GetHolsterSeconds( const char *szModel, int iHolsterAnim )
+{
+	struct HolsterOverride { const char *szSubstr; float flSeconds; };
+	static const HolsterOverride kOverrides[] = {
+		{ "v_crowbar",      0.0f },
+		{ "v_9mmhandgun",   0.0f },
+		{ "v_357",          0.0f },
+		{ "v_9mmar",        0.0f },
+		{ "v_shotgun",      0.0f },
+		{ "v_crossbow",     0.0f },
+		{ "v_rpg",          0.0f },
+		{ "v_gauss",        0.0f },
+		{ "v_egon",         0.0f },
+		{ "v_hgun",         0.0f },
+		{ "v_grenade",      0.0f },
+		{ "v_satchel",      0.0f },
+		{ "v_tripmine",     0.0f },
+		{ "v_squeak",       0.0f },
+	};
+
+	if( szModel && szModel[0] )
+	{
+		for( int i = 0; i < (int)( sizeof( kOverrides ) / sizeof( kOverrides[0] ) ); i++ )
+		{
+			if( strstr( szModel, kOverrides[i].szSubstr ) && kOverrides[i].flSeconds > 0.0f )
+				return kOverrides[i].flSeconds;
+		}
+	}
+
+	return Player_GetModelSeqDuration( szModel, iHolsterAnim, SWITCH_HOLSTER_TIME );
 }
 static void StartDelayedSwitch( CBasePlayer *pPlayer, CBasePlayerItem *pItem )
 {
@@ -1419,16 +1527,14 @@ static void StartDelayedSwitch( CBasePlayer *pPlayer, CBasePlayerItem *pItem )
 float flHolsterTime = 0.04f;
 	if( iHolsterAnim >= 0 && oldViewModel )
 	{
-		flHolsterTime = Player_GetModelSeqDuration( STRING( oldViewModel ), iHolsterAnim, SWITCH_HOLSTER_TIME );
-		if( flHolsterTime > 0.04f )
-			flHolsterTime -= 0.03f;
-		if( flHolsterTime < 0.20f )
-			flHolsterTime = 0.20f;
-		if( flHolsterTime > 0.85f )
-			flHolsterTime = 0.85f;
+		flHolsterTime = Player_GetHolsterSeconds( STRING( oldViewModel ), iHolsterAnim );
+		if( flHolsterTime < 0.08f )
+			flHolsterTime = 0.08f;
+		if( flHolsterTime > 1.50f )
+			flHolsterTime = 1.50f;
 	}
 
-	pPlayer->m_flNextAttack = UTIL_WeaponTimeBase() + flHolsterTime + 0.15f;
+	pPlayer->m_flNextAttack = UTIL_WeaponTimeBase() + flHolsterTime;
 	CBasePlayerWeapon *pOld = (CBasePlayerWeapon *)pPlayer->m_pActiveItem->GetWeaponPtr();
 	if( pOld )
 		pOld->m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 2.0f;
@@ -1882,7 +1988,18 @@ int CBasePlayer::TakeDamage( entvars_t *pevInflictor, entvars_t *pevAttacker, fl
 		int slot = PendingSwitchSlot( this );
 		g_flPlayerLastDamage[slot] = gpGlobals->time;
 		if( IsAlive() )
+		{
+			if( bitsDamageType & DMG_BURN )
+			{
+				static float s_flNextPainFire[33];
+				if( slot >= 0 && slot < 33 && ( gpGlobals->time >= s_flNextPainFire[slot] || s_flNextPainFire[slot] > gpGlobals->time + 5.0f ) )
+				{
+					s_flNextPainFire[slot] = gpGlobals->time + 1.6f;
+					EMIT_SOUND( ENT( pev ), CHAN_AUTO, "player/gordon/painfire.wav", 1.0f, ATTN_NORM );
+				}
+			}
 			Player_TryTriggerCounter( this, pevInflictor, pevAttacker );
+		}
 	}
 	// reset damage time countdown for each type of time based damage player just sustained
 	{
@@ -3148,6 +3265,8 @@ void CBasePlayer::PlayerUse( void )
 	}
 }
 
+static BOOL g_bDoubleJumpUsed[33];
+
 void CBasePlayer::Jump()
 {
 	Vector vecWallCheckDir;// direction we're tracing a line to find a wall when walljumping
@@ -3171,6 +3290,16 @@ void CBasePlayer::Jump()
 
 	if( !( pev->flags & FL_ONGROUND ) || !pev->groundentity )
 	{
+		int iDJSlot = PendingSwitchSlot( this );
+		if( !g_bDoubleJumpUsed[iDJSlot] && IsAlive() && pev->movetype != MOVETYPE_FLY &&
+			FBitSet( pev->weapons, (1 << WEAPON_SUIT) ) && pev->armorvalue >= 1.0f )
+		{
+			g_bDoubleJumpUsed[iDJSlot] = TRUE;
+			pev->armorvalue = Q_max( 0.0f, pev->armorvalue - 1.0f );
+			pev->velocity.z = 270.0f;
+			SetAnimation( PLAYER_JUMP );
+			EMIT_SOUND( ENT( pev ), CHAN_AUTO, "player/gordon/doublejump.wav", 1.0f, ATTN_NORM );
+		}
 		return;
 	}
 
@@ -4193,6 +4322,11 @@ void CBasePlayer::PostThink()
 		}
 	}
 
+	if( FBitSet( pev->flags, FL_ONGROUND ) || pev->waterlevel >= 2 || pev->movetype == MOVETYPE_FLY )
+	{
+		g_bDoubleJumpUsed[PendingSwitchSlot( this )] = FALSE;
+	}
+
 	if( FBitSet( pev->flags, FL_ONGROUND ) )
 	{
 		if( m_flFallVelocity > 64 && !g_pGameRules->IsMultiplayer() )
@@ -4432,6 +4566,7 @@ void CBasePlayer::Spawn( void )
 {
 	ClearPendingSwitch( this );
 	ResetSprintAndRegen( this );
+	g_bDoubleJumpUsed[PendingSwitchSlot( this )] = FALSE;
 	STOP_SOUND( ENT( pev ), CHAN_STATIC, "player/tinnitus.wav" );
 	STOP_SOUND( ENT( pev ), CHAN_STREAM, "player/gordon/gameover.wav" );
 	STOP_SOUND( ENT( pev ), CHAN_STREAM, "player/gordon/sonic_drown.wav" );
@@ -4590,6 +4725,7 @@ void CBasePlayer::Precache( void )
 	m_flFlashLightTime = 1;
 	PRECACHE_SOUND( "player/gordon/gameover.wav" );
 	PRECACHE_SOUND( "player/gordon/armor_empty.wav" );
+	PRECACHE_SOUND( "player/gordon/painfire.wav" );
 	PRECACHE_SOUND( "player/gordon/sonic_drown.wav" );
 	PRECACHE_SOUND( "player/gordon/drown_pain1.wav" );
 	PRECACHE_SOUND( "player/gordon/drown_pain2.wav" );
@@ -4607,6 +4743,7 @@ void CBasePlayer::Precache( void )
 	PRECACHE_SOUND( "player/gordon/kickmissbatery.wav" );
 	PRECACHE_SOUND( "player/gordon/kickhitbatery.wav" );
 	PRECACHE_SOUND( "player/gordon/kickcounter.wav" );
+	PRECACHE_SOUND( "player/gordon/doublejump.wav" );
 
 	m_iTrain |= TRAIN_NEW;
 
@@ -4855,17 +4992,19 @@ void CBasePlayer::SelectLastItem( void )
 		return;
 	ResetAutoaim();
 
-	// Mismo cambio con animacion de guardado que SelectItem
-	if( m_pActiveItem )
-	{
-		StartDelayedSwitch( this, m_pLastItem );
-		return;
-	}
+	// lastinv: cambio instantaneo sin animacion ni espera de holster
+	ClearPendingSwitch( this );
 
 	CBasePlayerItem *pTemp = m_pActiveItem;
+	if( pTemp )
+	{
+		pTemp->Holster();
+	}
+
 	m_pActiveItem = m_pLastItem;
 	m_pLastItem = pTemp;
 
+	m_flNextAttack = UTIL_WeaponTimeBase();
 	m_pActiveItem->pev->oldbuttons = 1;
 	m_pActiveItem->Deploy();
 	m_pActiveItem->pev->oldbuttons = 0;

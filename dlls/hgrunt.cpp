@@ -101,7 +101,10 @@ enum
 	SCHED_GRUNT_REPEL_LAND,
 	SCHED_GRUNT_WAIT_FACE_ENEMY,
 	SCHED_GRUNT_TAKECOVER_FAILED,// special schedule type that forces analysis of conditions and picks the best possible schedule to recover from this type of failure.
-	SCHED_GRUNT_ELOF_FAIL
+	SCHED_GRUNT_ELOF_FAIL,
+	SCHED_GRUNT_DIVE_EVADE,
+	SCHED_GRUNT_MOVE_TACTICAL,
+	SCHED_GRUNT_DROP_GRENADE_RUN
 };
 
 //=========================================================
@@ -111,7 +114,10 @@ enum
 {
 	TASK_GRUNT_FACE_TOSS_DIR = LAST_COMMON_TASK + 1,
 	TASK_GRUNT_SPEAK_SENTENCE,
-	TASK_GRUNT_CHECK_FIRE
+	TASK_GRUNT_CHECK_FIRE,
+	TASK_GRUNT_DIVE_EVADE,
+	TASK_GRUNT_MOVE_TACTICAL,
+	TASK_GRUNT_DROP_GRENADE
 };
 
 //=========================================================
@@ -168,6 +174,18 @@ public:
 	float m_flNextGrenadeCheck;
 	float m_flNextPainTime;
 	float m_flLastEnemySightTime;
+	float m_flNextDiveTime;
+	float m_flNextAlertShare;
+	float m_flNextKickGrenTime;
+	float m_flNextTacticalMove;
+	Vector m_vecTacticalGoal;
+	Vector m_vecDiveDir;
+	BOOL m_bWantDropGrenRun;
+
+	void ShareEnemyWithSquad( CBaseEntity *pEnemy, float flRadius );
+	CBaseEntity *FindCoverAlly( void );
+	int GetPlayerDangerWeapon( CBaseEntity *pEnemy );
+	BOOL ShouldRushAlienGrunt( CBaseEntity *pAGrunt, BOOL *pbBackKick );
 
 	Vector m_vecTossVelocity;
 
@@ -202,6 +220,13 @@ TYPEDESCRIPTION	CHGrunt::m_SaveData[] =
 	//DEFINE_FIELD( CShotgun, m_iBrassShell, FIELD_INTEGER ),
 	//DEFINE_FIELD( CShotgun, m_iShotgunShell, FIELD_INTEGER ),
 	DEFINE_FIELD( CHGrunt, m_iSentence, FIELD_INTEGER ),
+	DEFINE_FIELD( CHGrunt, m_flNextDiveTime, FIELD_TIME ),
+	DEFINE_FIELD( CHGrunt, m_flNextAlertShare, FIELD_TIME ),
+	DEFINE_FIELD( CHGrunt, m_flNextKickGrenTime, FIELD_TIME ),
+	DEFINE_FIELD( CHGrunt, m_flNextTacticalMove, FIELD_TIME ),
+	DEFINE_FIELD( CHGrunt, m_vecTacticalGoal, FIELD_POSITION_VECTOR ),
+	DEFINE_FIELD( CHGrunt, m_vecDiveDir, FIELD_VECTOR ),
+	DEFINE_FIELD( CHGrunt, m_bWantDropGrenRun, FIELD_BOOLEAN ),
 };
 
 IMPLEMENT_SAVERESTORE( CHGrunt, CSquadMonster )
@@ -367,8 +392,172 @@ void CHGrunt::JustSpoke( void )
 // PrescheduleThink - this function runs after conditions
 // are collected and before scheduling code is run.
 //=========================================================
+class CGruntStunTimer : public CBaseEntity
+{
+public:
+	void Spawn( void )
+	{
+		pev->solid = SOLID_NOT;
+		pev->movetype = MOVETYPE_NONE;
+		pev->effects = EF_NODRAW;
+		pev->nextthink = gpGlobals->time + 2.5f;
+		SetThink( &CGruntStunTimer::RestoreThink );
+	}
+	void EXPORT RestoreThink( void )
+	{
+		CBaseEntity *pTarget = m_hTarget;
+		if( pTarget && pTarget->IsAlive() )
+			pTarget->pev->framerate = 1.0f;
+		UTIL_Remove( this );
+	}
+	EHANDLE m_hTarget;
+};
+
+LINK_ENTITY_TO_CLASS( env_grunt_stun, CGruntStunTimer )
+
+static void Grunt_ApplyStun( CBaseEntity *pVictim, float flDuration )
+{
+	if( !pVictim || !pVictim->IsAlive() || pVictim->IsPlayer() )
+		return;
+	CBaseMonster *pMon = pVictim->MyMonsterPointer();
+	if( !pMon )
+		return;
+
+	pMon->Stop();
+	pMon->m_flNextAttack = gpGlobals->time + flDuration;
+	pMon->pev->framerate = 0.25f;
+	pMon->SetConditions( bits_COND_LIGHT_DAMAGE );
+
+	CGruntStunTimer *pTimer = GetClassPtr( (CGruntStunTimer *)NULL );
+	if( pTimer )
+	{
+		pTimer->pev->classname = MAKE_STRING( "env_grunt_stun" );
+		pTimer->m_hTarget = pVictim;
+		pTimer->Spawn();
+		pTimer->pev->nextthink = gpGlobals->time + flDuration;
+	}
+}
+
+void CHGrunt::ShareEnemyWithSquad( CBaseEntity *pEnemy, float flRadius )
+{
+	if( !pEnemy || !pEnemy->IsAlive() )
+		return;
+	if( gpGlobals->time < m_flNextAlertShare )
+		return;
+	m_flNextAlertShare = gpGlobals->time + 1.5f;
+
+	CBaseEntity *pEnt = NULL;
+	while( ( pEnt = UTIL_FindEntityInSphere( pEnt, pev->origin, flRadius ) ) != NULL )
+	{
+		if( pEnt == this || !pEnt->IsAlive() )
+			continue;
+		if( !FClassnameIs( pEnt->pev, "monster_human_grunt" ) )
+			continue;
+		CHGrunt *pAlly = (CHGrunt *)pEnt;
+		if( pAlly->m_hEnemy == 0 || !pAlly->m_hEnemy->IsAlive() )
+		{
+			pAlly->m_hEnemy = pEnemy;
+			pAlly->m_vecEnemyLKP = pEnemy->pev->origin;
+			pAlly->SetConditions( bits_COND_NEW_ENEMY );
+			if( pAlly->m_MonsterState != MONSTERSTATE_COMBAT )
+				pAlly->SetState( MONSTERSTATE_COMBAT );
+		}
+	}
+}
+
+CBaseEntity *CHGrunt::FindCoverAlly( void )
+{
+	CBaseEntity *pBest = NULL;
+	float flBestScore = -1.0f;
+	CBaseEntity *pEnt = NULL;
+	while( ( pEnt = UTIL_FindEntityInSphere( pEnt, pev->origin, 650.0f ) ) != NULL )
+	{
+		if( pEnt == this || !pEnt->IsAlive() )
+			continue;
+		if( !FClassnameIs( pEnt->pev, "monster_human_grunt" ) )
+			continue;
+		float flMaxHP = ( pEnt->pev->max_health > 0.0f ) ? pEnt->pev->max_health : gSkillData.hgruntHealth;
+		float flScore = 0.0f;
+		if( pEnt->pev->health > flMaxHP * 0.55f )
+			flScore += 2.0f;
+		if( FBitSet( pEnt->pev->weapons, HGRUNT_SHOTGUN ) )
+			flScore += 3.0f;
+		if( FBitSet( pEnt->pev->weapons, HGRUNT_GRENADELAUNCHER ) )
+			flScore += 2.5f;
+		if( flScore > flBestScore )
+		{
+			flBestScore = flScore;
+			pBest = pEnt;
+		}
+	}
+	return pBest;
+}
+
+// 0 = normal, 1 = RPG/Gauss, 2 = Egon (panico total)
+int CHGrunt::GetPlayerDangerWeapon( CBaseEntity *pEnemy )
+{
+	if( !pEnemy || !pEnemy->IsPlayer() )
+		return 0;
+	const char *szVM = STRING( pEnemy->pev->viewmodel );
+	if( !szVM || !szVM[0] )
+		return 0;
+	if( strstr( szVM, "egon" ) )
+		return 2;
+	if( strstr( szVM, "rpg" ) || strstr( szVM, "gauss" ) )
+		return 1;
+	return 0;
+}
+
+BOOL CHGrunt::ShouldRushAlienGrunt( CBaseEntity *pAGrunt, BOOL *pbBackKick )
+{
+	if( pbBackKick )
+		*pbBackKick = FALSE;
+	if( !pAGrunt )
+		return TRUE;
+
+	float flMyDist = ( pev->origin - pAGrunt->pev->origin ).Length();
+	int iCloser = 0;
+	int iTotalAlive = 0;
+	int iDeathsNear = 0;
+
+	CBaseEntity *pEnt = NULL;
+	while( ( pEnt = UTIL_FindEntityInSphere( pEnt, pAGrunt->pev->origin, 950.0f ) ) != NULL )
+	{
+		if( !FClassnameIs( pEnt->pev, "monster_human_grunt" ) )
+			continue;
+		if( !pEnt->IsAlive() )
+		{
+			iDeathsNear++;
+			continue;
+		}
+		iTotalAlive++;
+		if( pEnt != this )
+		{
+			float flOtherDist = ( pEnt->pev->origin - pAGrunt->pev->origin ).Length();
+			if( flOtherDist < flMyDist - 2.0f || ( fabs( flOtherDist - flMyDist ) <= 2.0f && pEnt->entindex() < entindex() ) )
+				iCloser++;
+		}
+	}
+
+	// Si ya murieron 2 soldados, TODOS atacan y el mas cercano intenta patearle la espalda
+	if( iDeathsNear >= 2 )
+	{
+		if( pbBackKick && iCloser == 0 )
+			*pbBackKick = TRUE;
+		return TRUE;
+	}
+
+	// Si todavia estan todos vivos, solo los 2 mas cercanos van a darle batalla
+	return ( iCloser < 2 || iTotalAlive <= 2 );
+}
+
 void CHGrunt::PrescheduleThink( void )
 {
+	if( m_hEnemy != 0 && HasConditions( bits_COND_SEE_ENEMY ) )
+	{
+		ShareEnemyWithSquad( m_hEnemy, 900.0f );
+	}
+
 	if( InSquad() && m_hEnemy != 0 )
 	{
 		if( HasConditions( bits_COND_SEE_ENEMY ) )
@@ -427,7 +616,7 @@ BOOL CHGrunt::CheckMeleeAttack1( float flDot, float flDist )
 			return FALSE;
 		}
 
-		if( flDist <= 64.0f && flDot >= 0.7f && 
+		if( flDist <= 82.0f && flDot >= 0.35f && 
 			 pEnemy->Classify() != CLASS_ALIEN_BIOWEAPON &&
 			 pEnemy->Classify() != CLASS_PLAYER_BIOWEAPON )
 		{
@@ -950,11 +1139,22 @@ void CHGrunt::HandleAnimEvent( MonsterEvent_t *pEvent )
 
 			if( pHurt )
 			{
-				// SOUND HERE!
 				UTIL_MakeVectors( pev->angles );
 				pHurt->pev->punchangle.x = 15;
-				pHurt->pev->velocity = pHurt->pev->velocity + gpGlobals->v_forward * 100 + gpGlobals->v_up * 50;
+				pHurt->pev->flags &= ~FL_ONGROUND;
+				pHurt->pev->velocity = pHurt->pev->velocity + gpGlobals->v_forward * 220.0f + gpGlobals->v_up * 115.0f;
 				pHurt->TakeDamage( pev, pev, gSkillData.hgruntDmgKick, DMG_CLUB );
+
+				// En ocasiones aturde al enemigo (<= 3s), suelta granada en el piso y huye
+				if( !pHurt->IsPlayer() && pHurt->IsAlive() && RANDOM_LONG( 0, 99 ) < 40 )
+				{
+					Grunt_ApplyStun( pHurt, RANDOM_FLOAT( 2.0f, 3.0f ) );
+					if( gpGlobals->time >= m_flNextKickGrenTime )
+					{
+						m_bWantDropGrenRun = TRUE;
+						m_flNextKickGrenTime = gpGlobals->time + 8.0f;
+					}
+				}
 			}
 		}
 			break;
@@ -999,6 +1199,13 @@ void CHGrunt::Spawn()
 
 	m_fEnemyEluded		= FALSE;
 	m_fFirstEncounter	= TRUE;// this is true when the grunt spawns, because he hasn't encountered an enemy yet.
+	m_flNextDiveTime	= 0.0f;
+	m_flNextAlertShare	= 0.0f;
+	m_flNextKickGrenTime	= 0.0f;
+	m_flNextTacticalMove	= 0.0f;
+	m_vecTacticalGoal	= pev->origin;
+	m_vecDiveDir		= Vector( 1, 0, 0 );
+	m_bWantDropGrenRun	= FALSE;
 
 	m_HackedGunPos = Vector( 0, 0, 55 );
 
@@ -1132,6 +1339,52 @@ void CHGrunt::StartTask( Task_t *pTask )
 		break;
 	case TASK_GRUNT_FACE_TOSS_DIR:
 		break;
+	case TASK_GRUNT_DIVE_EVADE:
+		{
+			const char *szDiv = NULL;
+			int iPick = RANDOM_LONG( 0, 2 );
+			if( iPick == 0 ) szDiv = "trackdive";
+			else if( iPick == 1 ) szDiv = "diveaside";
+			else szDiv = "kneeldive";
+
+			int iSeq = LookupSequence( szDiv );
+			if( iSeq == -1 ) iSeq = LookupSequence( "trackdive" );
+			if( iSeq == -1 ) iSeq = LookupSequence( "diveaside" );
+			if( iSeq == -1 ) iSeq = LookupSequence( "kneeldive" );
+			if( iSeq == -1 )
+			{
+				TaskFail();
+				return;
+			}
+			pev->sequence = iSeq;
+			pev->frame = 0.0f;
+			ResetSequenceInfo();
+			pev->framerate = 1.35f;
+			pev->flags &= ~FL_ONGROUND;
+			pev->velocity = m_vecDiveDir * 300.0f + Vector( 0.0f, 0.0f, 150.0f );
+			m_flWaitFinished = gpGlobals->time + 0.95f;
+		}
+		break;
+	case TASK_GRUNT_MOVE_TACTICAL:
+		{
+			if( BuildRoute( m_vecTacticalGoal, bits_MF_TO_LOCATION, NULL ) )
+				TaskComplete();
+			else
+				TaskFail();
+		}
+		break;
+	case TASK_GRUNT_DROP_GRENADE:
+		{
+			Vector vecDrop = pev->origin + Vector( 0, 0, 16.0f );
+			CGrenade::ShootTimed( pev, vecDrop, Vector( 0, 0, 40.0f ), 2.6f );
+			if( FOkToSpeak() )
+			{
+				SENTENCEG_PlayRndSz( ENT( pev ), "HG_THROW", HGRUNT_SENTENCE_VOLUME, GRUNT_ATTN, 0, m_voicePitch );
+				JustSpoke();
+			}
+			TaskComplete();
+		}
+		break;
 	case TASK_FACE_IDEAL:
 	case TASK_FACE_ENEMY:
 		CSquadMonster::StartTask( pTask );
@@ -1153,6 +1406,15 @@ void CHGrunt::RunTask( Task_t *pTask )
 {
 	switch( pTask->iTask )
 	{
+	case TASK_GRUNT_DIVE_EVADE:
+		{
+			if( gpGlobals->time >= m_flWaitFinished || m_fSequenceFinished )
+			{
+				pev->framerate = 1.0f;
+				TaskComplete();
+			}
+			break;
+		}
 	case TASK_GRUNT_FACE_TOSS_DIR:
 		{
 			// project a point along the toss vector and turn to face that point.
@@ -1839,9 +2101,73 @@ Schedule_t slGruntRepelLand[] =
 };
 
 
+Task_t tlGruntDiveEvade[] =
+{
+	{ TASK_STOP_MOVING, 0 },
+	{ TASK_GRUNT_DIVE_EVADE, 0 },
+	{ TASK_FIND_COVER_FROM_BEST_SOUND, 0 },
+	{ TASK_RUN_PATH, 0 },
+	{ TASK_WAIT_FOR_MOVEMENT, 0 },
+};
+
+Schedule_t slGruntDiveEvade[] =
+{
+	{
+		tlGruntDiveEvade,
+		ARRAYSIZE( tlGruntDiveEvade ),
+		0,
+		0,
+		"GruntDiveEvade"
+	},
+};
+
+Task_t tlGruntMoveTactical[] =
+{
+	{ TASK_STOP_MOVING, 0 },
+	{ TASK_GRUNT_MOVE_TACTICAL, 0 },
+	{ TASK_RUN_PATH, 0 },
+	{ TASK_WAIT_FOR_MOVEMENT, 0 },
+	{ TASK_FACE_ENEMY, 0 },
+};
+
+Schedule_t slGruntMoveTactical[] =
+{
+	{
+		tlGruntMoveTactical,
+		ARRAYSIZE( tlGruntMoveTactical ),
+		bits_COND_HEAR_SOUND |
+		bits_COND_CAN_MELEE_ATTACK1,
+		bits_SOUND_DANGER,
+		"GruntMoveTactical"
+	},
+};
+
+Task_t tlGruntDropGrenRun[] =
+{
+	{ TASK_STOP_MOVING, 0 },
+	{ TASK_GRUNT_DROP_GRENADE, 0 },
+	{ TASK_FIND_FAR_NODE_COVER_FROM_ENEMY, (float)384 },
+	{ TASK_RUN_PATH, 0 },
+	{ TASK_WAIT_FOR_MOVEMENT, 0 },
+};
+
+Schedule_t slGruntDropGrenRun[] =
+{
+	{
+		tlGruntDropGrenRun,
+		ARRAYSIZE( tlGruntDropGrenRun ),
+		0,
+		0,
+		"GruntDropGrenRun"
+	},
+};
+
 DEFINE_CUSTOM_SCHEDULES( CHGrunt )
 {
 	slGruntFail,
+	slGruntDiveEvade,
+	slGruntMoveTactical,
+	slGruntDropGrenRun,
 	slGruntCombatFail,
 	slGruntVictoryDance,
 	slGruntEstablishLineOfFire,
@@ -2026,14 +2352,32 @@ Schedule_t *CHGrunt::GetSchedule( void )
 					SENTENCEG_PlayRndSz( ENT( pev ), "HG_GREN", HGRUNT_SENTENCE_VOLUME, GRUNT_ATTN, 0, m_voicePitch );
 					JustSpoke();
 				}
+				if( gpGlobals->time >= m_flNextDiveTime && RANDOM_LONG( 0, 99 ) < 75 )
+				{
+					Vector vecAway = pev->origin - pSound->m_vecOrigin;
+					vecAway.z = 0.0f;
+					if( vecAway.Length() > 0.001f )
+						vecAway = vecAway.Normalize();
+					else
+					{
+						UTIL_MakeVectors( pev->angles );
+						vecAway = gpGlobals->v_right * ( RANDOM_LONG( 0, 1 ) ? 1.0f : -1.0f );
+					}
+					Vector vecSide( -vecAway.y, vecAway.x, 0.0f );
+					m_vecDiveDir = ( vecAway + vecSide * ( RANDOM_LONG( 0, 1 ) ? 0.65f : -0.65f ) ).Normalize();
+					m_flNextDiveTime = gpGlobals->time + 4.0f;
+					return GetScheduleOfType( SCHED_GRUNT_DIVE_EVADE );
+				}
 				return GetScheduleOfType( SCHED_TAKE_COVER_FROM_BEST_SOUND );
 			}
-			/*
-			if( !HasConditions( bits_COND_SEE_ENEMY ) && ( pSound->m_iType & ( bits_SOUND_PLAYER | bits_SOUND_COMBAT ) ) )
+			// Coordinacion por disparos o flechas del xbow: ir rapido a investigar
+			if( !HasConditions( bits_COND_SEE_ENEMY ) &&
+				( m_MonsterState == MONSTERSTATE_IDLE || m_MonsterState == MONSTERSTATE_ALERT ) &&
+				( pSound->m_iType & ( bits_SOUND_COMBAT | bits_SOUND_WORLD | bits_SOUND_PLAYER ) ) )
 			{
 				MakeIdealYaw( pSound->m_vecOrigin );
+				return GetScheduleOfType( SCHED_INVESTIGATE_SOUND );
 			}
-			*/
 		}
 	}
 	switch( m_MonsterState )
@@ -2045,6 +2389,73 @@ Schedule_t *CHGrunt::GetSchedule( void )
 			{
 				// call base class, all code to handle dead enemies is centralized there.
 				return CBaseMonster::GetSchedule();
+			}
+
+			// Acaba de aturdir a un enemigo con patada: suelta granada en el piso y huye!
+			if( m_bWantDropGrenRun )
+			{
+				m_bWantDropGrenRun = FALSE;
+				return GetScheduleOfType( SCHED_GRUNT_DROP_GRENADE_RUN );
+			}
+
+			// Prioridad maxima: si un zombi/alien/jugador se acerca, PATEAR en vez de quedarse quieto
+			if( HasConditions( bits_COND_CAN_MELEE_ATTACK1 ) )
+			{
+				return GetScheduleOfType( SCHED_MELEE_ATTACK1 );
+			}
+
+			// Si el jugador lleva Egon (panico total) o RPG/Gauss, huir a cubrirse
+			if( m_hEnemy != 0 && m_hEnemy->IsPlayer() )
+			{
+				int iDangerWep = GetPlayerDangerWeapon( m_hEnemy );
+				if( iDangerWep == 2 || ( iDangerWep == 1 && ( m_hEnemy->pev->origin - pev->origin ).Length() < 750.0f && RANDOM_LONG( 0, 99 ) < 70 ) )
+				{
+					if( FOkToSpeak() )
+					{
+						SENTENCEG_PlayRndSz( ENT( pev ), "HG_COVER", HGRUNT_SENTENCE_VOLUME, GRUNT_ATTN, 0, m_voicePitch );
+						JustSpoke();
+					}
+					return GetScheduleOfType( SCHED_TAKE_COVER_FROM_ENEMY );
+				}
+			}
+
+			// Poca vida: huir y cubrirse detras de un aliado con mas vida o con escopeta/MP5-grenade
+			{
+				float flMaxHP = ( pev->max_health > 0.0f ) ? pev->max_health : gSkillData.hgruntHealth;
+				if( pev->health <= flMaxHP * 0.40f && m_hEnemy != 0 && gpGlobals->time >= m_flNextTacticalMove )
+				{
+					CBaseEntity *pAlly = FindCoverAlly();
+					if( pAlly )
+					{
+						Vector vecAway = pAlly->pev->origin - m_hEnemy->pev->origin;
+						vecAway.z = 0.0f;
+						if( vecAway.Length() > 1.0f )
+						{
+							m_vecTacticalGoal = pAlly->pev->origin + vecAway.Normalize() * 90.0f;
+							m_flNextTacticalMove = gpGlobals->time + 3.0f;
+							if( ( m_vecTacticalGoal - pev->origin ).Length() > 95.0f )
+								return GetScheduleOfType( SCHED_GRUNT_MOVE_TACTICAL );
+						}
+					}
+					return GetScheduleOfType( SCHED_TAKE_COVER_FROM_ENEMY );
+				}
+			}
+
+			// Tactica vs Alien Grunts: 2 atacan, resto se esconde; si mueren 2, todos atacan y uno patea por la espalda
+			if( m_hEnemy != 0 && FClassnameIs( m_hEnemy->pev, "monster_alien_grunt" ) )
+			{
+				BOOL bBackKick = FALSE;
+				if( !ShouldRushAlienGrunt( m_hEnemy, &bBackKick ) )
+				{
+					return GetScheduleOfType( SCHED_TAKE_COVER_FROM_ENEMY );
+				}
+				if( bBackKick && gpGlobals->time >= m_flNextTacticalMove )
+				{
+					UTIL_MakeVectors( m_hEnemy->pev->angles );
+					m_vecTacticalGoal = m_hEnemy->pev->origin - gpGlobals->v_forward * 64.0f;
+					m_flNextTacticalMove = gpGlobals->time + 2.5f;
+					return GetScheduleOfType( SCHED_GRUNT_MOVE_TACTICAL );
+				}
 			}
 
 			// new enemy
@@ -2230,6 +2641,12 @@ Schedule_t *CHGrunt::GetScheduleOfType( int Type )
 {
 	switch( Type )
 	{
+	case SCHED_GRUNT_DIVE_EVADE:
+		return slGruntDiveEvade;
+	case SCHED_GRUNT_MOVE_TACTICAL:
+		return slGruntMoveTactical;
+	case SCHED_GRUNT_DROP_GRENADE_RUN:
+		return slGruntDropGrenRun;
 	case SCHED_TAKE_COVER_FROM_ENEMY:
 		{
 			if( InSquad() )

@@ -105,8 +105,9 @@ void CHornet::Spawn( void )
 	}
 	else
 	{
-		// no real owner, or owner isn't a client. 
-		pev->dmg = gSkillData.monDmgHornet;
+		// Dano independiente al HGun del jugador (skill.cfg solo afecta al jugador):
+		// los pinchos del Alien Grunt hacen poco dano para que los soldados avancen confiados.
+		pev->dmg = 5.0f;
 	}
 
 	pev->nextthink = gpGlobals->time + 0.1f;
@@ -424,7 +425,12 @@ void CHornet::DieTouch( CBaseEntity *pOther )
 				break;
 		}
 
-		pOther->TakeDamage( pev, VARS( pev->owner ), pev->dmg, DMG_BULLET );
+		float flHitDmg = pev->dmg;
+		if( !( pev->owner->v.flags & FL_CLIENT ) && FClassnameIs( pOther->pev, "monster_human_grunt" ) )
+		{
+			flHitDmg = 3.0f; // los HECU aguantan los pinchos y se confian hasta que el AGrunt los golpea
+		}
+		pOther->TakeDamage( pev, VARS( pev->owner ), flHitDmg, DMG_BULLET );
 	}
 
 	pev->modelindex = 0;// so will disappear for the 0.1 secs we wait until NEXTTHINK gets rid

@@ -47,6 +47,14 @@ static int g_iShotgunFireSprite = 0;
 static int g_iShotgunExplodeSprite = 0;
 static int g_iShotgunSmokeSprite = 0;
 
+void Fire_EnsurePrecache( void )
+{
+	g_iShotgunFireSprite    = PRECACHE_MODEL( "sprites/Fuego.spr" );
+	g_iShotgunExplodeSprite = PRECACHE_MODEL( "sprites/FuegoExplode.spr" );
+	g_iShotgunSmokeSprite   = PRECACHE_MODEL( "sprites/steam1.spr" );
+	PRECACHE_SOUND( "weapons/explode3.wav" );
+}
+
 static void Shotgun_SpawnSprite( const Vector &vecPos, int iSprite, int iScale, int iBright )
 {
 	if( iSprite <= 0 )
@@ -63,6 +71,35 @@ static void Shotgun_SpawnSprite( const Vector &vecPos, int iSprite, int iScale, 
 	MESSAGE_END();
 }
 
+static void Fire_SpawnSmokeAndLight( const Vector &vecPos, const Vector &vecSmokePos )
+{
+	if( g_iShotgunSmokeSprite > 0 )
+	{
+		MESSAGE_BEGIN( MSG_PVS, SVC_TEMPENTITY, vecSmokePos );
+			WRITE_BYTE( TE_SMOKE );
+			WRITE_COORD( vecSmokePos.x );
+			WRITE_COORD( vecSmokePos.y );
+			WRITE_COORD( vecSmokePos.z );
+			WRITE_SHORT( g_iShotgunSmokeSprite );
+			WRITE_BYTE( 9 );
+			WRITE_BYTE( 14 );
+		MESSAGE_END();
+	}
+
+	MESSAGE_BEGIN( MSG_PVS, SVC_TEMPENTITY, vecPos );
+		WRITE_BYTE( TE_DLIGHT );
+		WRITE_COORD( vecPos.x );
+		WRITE_COORD( vecPos.y );
+		WRITE_COORD( vecPos.z );
+		WRITE_BYTE( 9 );
+		WRITE_BYTE( 255 );
+		WRITE_BYTE( 120 );
+		WRITE_BYTE( 25 );
+		WRITE_BYTE( 6 );
+		WRITE_BYTE( 0 );
+	MESSAGE_END();
+}
+
 static void Shotgun_SpawnFireBurst( CBaseEntity *pVictim )
 {
 	if( !pVictim || g_iShotgunExplodeSprite <= 0 )
@@ -76,111 +113,7 @@ static void Shotgun_SpawnFireBurst( CBaseEntity *pVictim )
 	Shotgun_SpawnSprite( vecChest, g_iShotgunExplodeSprite, 11, 240 );
 }
 
-class CShotgunBurn : public CBaseEntity
-{
-public:
-	void Spawn( void )
-	{
-		pev->movetype = MOVETYPE_NONE;
-		pev->solid = SOLID_NOT;
-		m_flEndTime = gpGlobals->time + 30.0f;
-		SetThink( &CShotgunBurn::BurnThink );
-		pev->nextthink = gpGlobals->time + 0.1f;
-	}
-
-	int ObjectCaps( void ) { return FCAP_DONT_SAVE; }
-
-	void EXPORT BurnThink( void )
-	{
-		CBaseEntity *pVictim = (CBaseEntity *)m_hTarget;
-		if( !pVictim || !pVictim->IsAlive() || gpGlobals->time >= m_flEndTime )
-		{
-			UTIL_Remove( this );
-			return;
-		}
-
-		CBaseEntity *pAttacker = (CBaseEntity *)m_hAttacker;
-		Vector vecMin = pVictim->pev->absmin;
-		Vector vecMax = pVictim->pev->absmax;
-		float flH = vecMax.z - vecMin.z;
-		float flMidX = ( vecMin.x + vecMax.x ) * 0.5f;
-		float flMidY = ( vecMin.y + vecMax.y ) * 0.5f;
-
-		Vector vecChest( flMidX, flMidY, vecMin.z + flH * 0.55f );
-		Vector vecUpper( flMidX + RANDOM_FLOAT( -8.0f, 8.0f ), flMidY + RANDOM_FLOAT( -8.0f, 8.0f ), vecMin.z + flH * 0.80f );
-		Vector vecHead ( flMidX, flMidY, vecMin.z + flH * 0.95f );
-
-		pVictim->TakeDamage( pAttacker ? pAttacker->pev : pev, pAttacker ? pAttacker->pev : pev, 15.0f, DMG_BURN | DMG_NEVERGIB );
-
-		// Llamas en pecho/torso y hombros/cabeza
-		Shotgun_SpawnSprite( vecChest, g_iShotgunFireSprite, 8, 220 );
-		Shotgun_SpawnSprite( vecUpper, g_iShotgunFireSprite, 6, 210 );
-
-		// Humo saliendo arriba de la cabeza
-		if( g_iShotgunSmokeSprite > 0 )
-		{
-			MESSAGE_BEGIN( MSG_PVS, SVC_TEMPENTITY, vecHead );
-				WRITE_BYTE( TE_SMOKE );
-				WRITE_COORD( vecHead.x );
-				WRITE_COORD( vecHead.y );
-				WRITE_COORD( vecHead.z );
-				WRITE_SHORT( g_iShotgunSmokeSprite );
-				WRITE_BYTE( 9 );
-				WRITE_BYTE( 14 );
-			MESSAGE_END();
-		}
-
-		MESSAGE_BEGIN( MSG_PVS, SVC_TEMPENTITY, vecChest );
-			WRITE_BYTE( TE_DLIGHT );
-			WRITE_COORD( vecChest.x );
-			WRITE_COORD( vecChest.y );
-			WRITE_COORD( vecChest.z );
-			WRITE_BYTE( 9 );
-			WRITE_BYTE( 255 );
-			WRITE_BYTE( 120 );
-			WRITE_BYTE( 25 );
-			WRITE_BYTE( 6 );
-			WRITE_BYTE( 0 );
-		MESSAGE_END();
-
-		pev->nextthink = gpGlobals->time + 0.5f;
-	}
-
-	EHANDLE m_hTarget;
-	EHANDLE m_hAttacker;
-	float   m_flEndTime;
-};
-
-LINK_ENTITY_TO_CLASS( env_sgburn, CShotgunBurn )
-
-static void Shotgun_ApplyBurn( CBaseEntity *pVictim, CBasePlayer *pAttacker )
-{
-	if( !pVictim || !pVictim->IsAlive() )
-		return;
-
-	CBaseEntity *pExisting = NULL;
-	while( ( pExisting = UTIL_FindEntityByClassname( pExisting, "env_sgburn" ) ) != NULL )
-	{
-		CShotgunBurn *pBurn = (CShotgunBurn *)pExisting;
-		if( pBurn->m_hTarget.Get() == pVictim->edict() )
-		{
-			pBurn->m_hAttacker = pAttacker;
-			pBurn->m_flEndTime = gpGlobals->time + 30.0f;
-			return;
-		}
-	}
-
-	CShotgunBurn *pBurn = GetClassPtr( (CShotgunBurn *)NULL );
-	if( pBurn )
-	{
-		pBurn->pev->classname = MAKE_STRING( "env_sgburn" );
-		pBurn->m_hTarget = pVictim;
-		pBurn->m_hAttacker = pAttacker;
-		pBurn->Spawn();
-	}
-}
-
-static BOOL Shotgun_IsExplosiveBarrel( CBaseEntity *pEnt )
+BOOL Fire_IsExplosiveBarrel( CBaseEntity *pEnt )
 {
 	if( !pEnt || pEnt->pev->takedamage == DAMAGE_NO || pEnt->pev->health <= 0.0f )
 		return FALSE;
@@ -191,6 +124,299 @@ static BOOL Shotgun_IsExplosiveBarrel( CBaseEntity *pEnt )
 	return ( pEnt->pev->impulse > 0 );
 }
 
+static BOOL Shotgun_IsExplosiveBarrel( CBaseEntity *pEnt )
+{
+	return Fire_IsExplosiveBarrel( pEnt );
+}
+
+class CPlayerBurn : public CBaseEntity
+{
+public:
+	void Spawn( void )
+	{
+		pev->movetype = MOVETYPE_NONE;
+		pev->solid = SOLID_NOT;
+		m_iRunTicks = 0;
+
+		CBaseEntity *pEnt = (CBaseEntity *)m_hTarget;
+		if( pEnt && pEnt->IsPlayer() && pEnt->pev->armorvalue > 0.0f )
+		{
+			m_bInfinite = FALSE;
+			m_flEndTime = gpGlobals->time + 5.0f;
+		}
+		else
+		{
+			m_bInfinite = TRUE;
+			m_flEndTime = 0.0f;
+		}
+
+		SetThink( &CPlayerBurn::BurnThink );
+		pev->nextthink = gpGlobals->time + 0.1f;
+	}
+
+	int ObjectCaps( void ) { return FCAP_DONT_SAVE; }
+
+	void EXPORT BurnThink( void )
+	{
+		CBaseEntity *pEnt = (CBaseEntity *)m_hTarget;
+		if( !pEnt || !pEnt->IsPlayer() || !pEnt->IsAlive() )
+		{
+			UTIL_Remove( this );
+			return;
+		}
+
+		CBasePlayer *pPlayer = (CBasePlayer *)pEnt;
+		if( pPlayer->pev->waterlevel >= 2 )
+		{
+			UTIL_Remove( this );
+			return;
+		}
+
+		// Correr rapido apaga el fuego con el viento
+		if( pPlayer->pev->velocity.Length2D() >= 330.0f )
+		{
+			m_iRunTicks++;
+			if( m_iRunTicks >= 2 )
+			{
+				if( g_iShotgunSmokeSprite > 0 )
+				{
+					Vector vecSteam = pPlayer->pev->origin + Vector( 0, 0, 12.0f );
+					MESSAGE_BEGIN( MSG_PVS, SVC_TEMPENTITY, vecSteam );
+						WRITE_BYTE( TE_SMOKE );
+						WRITE_COORD( vecSteam.x );
+						WRITE_COORD( vecSteam.y );
+						WRITE_COORD( vecSteam.z );
+						WRITE_SHORT( g_iShotgunSmokeSprite );
+						WRITE_BYTE( 10 );
+						WRITE_BYTE( 16 );
+					MESSAGE_END();
+				}
+				UTIL_Remove( this );
+				return;
+			}
+		}
+		else
+		{
+			m_iRunTicks = 0;
+		}
+
+		// Con bateria HEV dura 5 segundos; sin bateria arde hasta morir o correr rapido
+		if( !m_bInfinite && gpGlobals->time >= m_flEndTime )
+		{
+			UTIL_Remove( this );
+			return;
+		}
+
+		CBaseEntity *pAttacker = (CBaseEntity *)m_hAttacker;
+		pPlayer->TakeDamage( pAttacker ? pAttacker->pev : pev, pAttacker ? pAttacker->pev : pev, 5.0f, DMG_BURN | DMG_NEVERGIB );
+		UTIL_ScreenFade( pPlayer, Vector( 255, 90, 15 ), 0.35f, 0.05f, 45, FFADE_IN );
+
+		Vector vecWaist = pPlayer->pev->origin - Vector( 0, 0, 8.0f );
+		Shotgun_SpawnSprite( vecWaist, g_iShotgunFireSprite, 6, 190 );
+		Fire_SpawnSmokeAndLight( vecWaist, pPlayer->pev->origin + Vector( 0, 0, 18.0f ) );
+
+		pev->nextthink = gpGlobals->time + 0.5f;
+	}
+
+	EHANDLE m_hTarget;
+	EHANDLE m_hAttacker;
+	BOOL    m_bInfinite;
+	float   m_flEndTime;
+	int     m_iRunTicks;
+};
+
+LINK_ENTITY_TO_CLASS( env_plrburn, CPlayerBurn )
+
+void Fire_IgnitePlayer( CBasePlayer *pPlayer, CBaseEntity *pAttacker )
+{
+	if( !pPlayer || !pPlayer->IsAlive() || pPlayer->pev->waterlevel >= 2 )
+		return;
+
+	CBaseEntity *pExisting = NULL;
+	while( ( pExisting = UTIL_FindEntityByClassname( pExisting, "env_plrburn" ) ) != NULL )
+	{
+		CPlayerBurn *pBurn = (CPlayerBurn *)pExisting;
+		if( pBurn->m_hTarget.Get() == pPlayer->edict() )
+		{
+			if( pPlayer->pev->armorvalue > 0.0f )
+			{
+				pBurn->m_bInfinite = FALSE;
+				pBurn->m_flEndTime = gpGlobals->time + 5.0f;
+			}
+			else
+			{
+				pBurn->m_bInfinite = TRUE;
+			}
+			return;
+		}
+	}
+
+	CPlayerBurn *pBurn = GetClassPtr( (CPlayerBurn *)NULL );
+	if( pBurn )
+	{
+		pBurn->pev->classname = MAKE_STRING( "env_plrburn" );
+		pBurn->m_hTarget = pPlayer;
+		pBurn->m_hAttacker = pAttacker;
+		pBurn->Spawn();
+	}
+}
+
+class CShotgunBurn : public CBaseEntity
+{
+public:
+	void Spawn( void )
+	{
+		pev->movetype = MOVETYPE_NONE;
+		pev->solid = SOLID_NOT;
+		m_flCorpseBurnTime = 0.0f;
+		if( m_flDuration <= 0.0f )
+			m_flDuration = 30.0f;
+		m_flEndTime = gpGlobals->time + m_flDuration;
+		SetThink( &CShotgunBurn::BurnThink );
+		pev->nextthink = gpGlobals->time + 0.1f;
+	}
+
+	int ObjectCaps( void ) { return FCAP_DONT_SAVE; }
+
+	void EXPORT BurnThink( void )
+	{
+		CBaseEntity *pVictim = (CBaseEntity *)m_hTarget;
+		if( !pVictim || !pVictim->pev )
+		{
+			UTIL_Remove( this );
+			return;
+		}
+
+		CBaseEntity *pAttacker = (CBaseEntity *)m_hAttacker;
+		CBasePlayer *pAttackerPlr = ( pAttacker && pAttacker->IsPlayer() ) ? (CBasePlayer *)pAttacker : NULL;
+
+		Vector vecMin = pVictim->pev->absmin;
+		Vector vecMax = pVictim->pev->absmax;
+		float flH = vecMax.z - vecMin.z;
+		if( flH < 8.0f ) flH = 8.0f;
+		float flMidX = ( vecMin.x + vecMax.x ) * 0.5f;
+		float flMidY = ( vecMin.y + vecMax.y ) * 0.5f;
+
+		Vector vecChest( flMidX, flMidY, vecMin.z + flH * 0.55f );
+		Vector vecUpper( flMidX + RANDOM_FLOAT( -8.0f, 8.0f ), flMidY + RANDOM_FLOAT( -8.0f, 8.0f ), vecMin.z + flH * 0.80f );
+		Vector vecHead ( flMidX, flMidY, vecMin.z + flH * 0.95f );
+
+		if( !pVictim->IsAlive() )
+		{
+			if( !m_bExplodeCorpse )
+			{
+				UTIL_Remove( this );
+				return;
+			}
+
+			// Cadaver en llamas del revolver hasta explotar y propagar fuego
+			if( pVictim->pev->effects & EF_NODRAW )
+			{
+				UTIL_Remove( this );
+				return;
+			}
+
+			m_flCorpseBurnTime += 0.5f;
+			Shotgun_SpawnSprite( vecChest, g_iShotgunFireSprite, 9, 230 );
+			Shotgun_SpawnSprite( vecUpper, g_iShotgunFireSprite, 7, 220 );
+			Fire_SpawnSmokeAndLight( vecChest, vecHead );
+
+			if( m_flCorpseBurnTime >= 3.0f )
+			{
+				Shotgun_SpawnSprite( vecChest, g_iShotgunExplodeSprite, 16, 255 );
+				EMIT_SOUND( ENT( pev ), CHAN_AUTO, "weapons/explode3.wav", 0.9f, ATTN_NORM );
+				UTIL_ScreenShake( vecChest, 6.0f, 120.0f, 0.5f, 220.0f );
+
+				pVictim->pev->takedamage = DAMAGE_YES;
+				pVictim->TakeDamage( pAttacker ? pAttacker->pev : pev, pAttacker ? pAttacker->pev : pev, 250.0f, DMG_BLAST | DMG_ALWAYSGIB );
+
+				Fire_SpawnBurstAt( vecChest, 160.0f, pAttackerPlr, FALSE );
+				UTIL_Remove( this );
+				return;
+			}
+
+			pev->nextthink = gpGlobals->time + 0.5f;
+			return;
+		}
+
+		if( gpGlobals->time >= m_flEndTime )
+		{
+			UTIL_Remove( this );
+			return;
+		}
+
+		pVictim->TakeDamage( pAttacker ? pAttacker->pev : pev, pAttacker ? pAttacker->pev : pev, 15.0f, DMG_BURN | DMG_NEVERGIB );
+
+		// Llamas en pecho/torso y hombros/cabeza
+		Shotgun_SpawnSprite( vecChest, g_iShotgunFireSprite, 8, 220 );
+		Shotgun_SpawnSprite( vecUpper, g_iShotgunFireSprite, 6, 210 );
+		Fire_SpawnSmokeAndLight( vecChest, vecHead );
+
+		// Propagacion: si un NPC en llamas se acerca o choca con otro NPC, lo incendia
+		CBaseEntity *pNear = NULL;
+		while( ( pNear = UTIL_FindEntityInSphere( pNear, vecChest, 72.0f ) ) != NULL )
+		{
+			if( pNear == pVictim || !pNear->MyMonsterPointer() || !pNear->IsAlive() )
+				continue;
+			if( pAttackerPlr && pAttackerPlr->IRelationship( pNear ) == R_AL )
+				continue;
+
+			Fire_IgniteNPC( pNear, pAttackerPlr, 30.0f, FALSE );
+		}
+
+		pev->nextthink = gpGlobals->time + 0.5f;
+	}
+
+	EHANDLE m_hTarget;
+	EHANDLE m_hAttacker;
+	float   m_flDuration;
+	float   m_flEndTime;
+	float   m_flCorpseBurnTime;
+	BOOL    m_bExplodeCorpse;
+};
+
+LINK_ENTITY_TO_CLASS( env_sgburn, CShotgunBurn )
+
+void Fire_IgniteNPC( CBaseEntity *pVictim, CBasePlayer *pAttacker, float flDuration, BOOL bExplodeCorpse )
+{
+	if( !pVictim || !pVictim->pev )
+		return;
+	if( !pVictim->IsAlive() && !bExplodeCorpse )
+		return;
+	if( !pVictim->MyMonsterPointer() )
+		return;
+
+	CBaseEntity *pExisting = NULL;
+	while( ( pExisting = UTIL_FindEntityByClassname( pExisting, "env_sgburn" ) ) != NULL )
+	{
+		CShotgunBurn *pBurn = (CShotgunBurn *)pExisting;
+		if( pBurn->m_hTarget.Get() == pVictim->edict() )
+		{
+			pBurn->m_hAttacker = pAttacker;
+			pBurn->m_flEndTime = gpGlobals->time + flDuration;
+			if( bExplodeCorpse )
+				pBurn->m_bExplodeCorpse = TRUE;
+			return;
+		}
+	}
+
+	CShotgunBurn *pBurn = GetClassPtr( (CShotgunBurn *)NULL );
+	if( pBurn )
+	{
+		pBurn->pev->classname = MAKE_STRING( "env_sgburn" );
+		pBurn->m_hTarget = pVictim;
+		pBurn->m_hAttacker = pAttacker;
+		pBurn->m_flDuration = flDuration;
+		pBurn->m_bExplodeCorpse = bExplodeCorpse;
+		pBurn->Spawn();
+	}
+}
+
+static void Shotgun_ApplyBurn( CBaseEntity *pVictim, CBasePlayer *pAttacker )
+{
+	Fire_IgniteNPC( pVictim, pAttacker, 30.0f, FALSE );
+}
+
 class CShotgunPropFire : public CBaseEntity
 {
 public:
@@ -198,7 +424,8 @@ public:
 	{
 		pev->movetype = MOVETYPE_NONE;
 		pev->solid = SOLID_NOT;
-		m_flEndTime = gpGlobals->time + ( m_bExplode ? 4.0f : 10.0f );
+		float flLife = m_bExplode ? 4.0f : ( ( m_flDuration > 0.0f ) ? m_flDuration : 10.0f );
+		m_flEndTime = gpGlobals->time + flLife;
 		SetThink( &CShotgunPropFire::FireThink );
 		pev->nextthink = gpGlobals->time + 0.1f;
 	}
@@ -208,6 +435,7 @@ public:
 	void EXPORT FireThink( void )
 	{
 		CBaseEntity *pAttacker = (CBaseEntity *)m_hAttacker;
+		CBasePlayer *pAttackerPlr = ( pAttacker && pAttacker->IsPlayer() ) ? (CBasePlayer *)pAttacker : NULL;
 		Vector vecPos = pev->origin;
 
 		if( m_bExplode )
@@ -227,40 +455,40 @@ public:
 				return;
 			}
 		}
-		else if( gpGlobals->time >= m_flEndTime )
+		else
 		{
-			UTIL_Remove( this );
-			return;
+			if( gpGlobals->time >= m_flEndTime )
+			{
+				UTIL_Remove( this );
+				return;
+			}
+
+			// Fuego en el piso prende NPCs cercanos (y jugador si m_bCanBurnPlayer)
+			float flTouchRadius = m_bCanBurnPlayer ? 64.0f : 56.0f;
+			CBaseEntity *pNear = NULL;
+			while( ( pNear = UTIL_FindEntityInSphere( pNear, vecPos, flTouchRadius ) ) != NULL )
+			{
+				if( !pNear->IsAlive() )
+					continue;
+
+				if( pNear->IsPlayer() )
+				{
+					if( m_bCanBurnPlayer )
+						Fire_IgnitePlayer( (CBasePlayer *)pNear, pAttacker );
+					continue;
+				}
+
+				if( !pNear->MyMonsterPointer() )
+					continue;
+				if( pAttackerPlr && pAttackerPlr->IRelationship( pNear ) == R_AL )
+					continue;
+
+				Fire_IgniteNPC( pNear, pAttackerPlr, 30.0f, FALSE );
+			}
 		}
 
 		Shotgun_SpawnSprite( vecPos, g_iShotgunFireSprite, 8, 220 );
-
-		if( g_iShotgunSmokeSprite > 0 )
-		{
-			Vector vecSmoke = vecPos + Vector( 0, 0, 14.0f );
-			MESSAGE_BEGIN( MSG_PVS, SVC_TEMPENTITY, vecSmoke );
-				WRITE_BYTE( TE_SMOKE );
-				WRITE_COORD( vecSmoke.x );
-				WRITE_COORD( vecSmoke.y );
-				WRITE_COORD( vecSmoke.z );
-				WRITE_SHORT( g_iShotgunSmokeSprite );
-				WRITE_BYTE( 9 );
-				WRITE_BYTE( 14 );
-			MESSAGE_END();
-		}
-
-		MESSAGE_BEGIN( MSG_PVS, SVC_TEMPENTITY, vecPos );
-			WRITE_BYTE( TE_DLIGHT );
-			WRITE_COORD( vecPos.x );
-			WRITE_COORD( vecPos.y );
-			WRITE_COORD( vecPos.z );
-			WRITE_BYTE( 9 );
-			WRITE_BYTE( 255 );
-			WRITE_BYTE( 120 );
-			WRITE_BYTE( 25 );
-			WRITE_BYTE( 6 );
-			WRITE_BYTE( 0 );
-		MESSAGE_END();
+		Fire_SpawnSmokeAndLight( vecPos, vecPos + Vector( 0, 0, 14.0f ) );
 
 		pev->nextthink = gpGlobals->time + 0.5f;
 	}
@@ -268,14 +496,16 @@ public:
 	EHANDLE m_hTarget;
 	EHANDLE m_hAttacker;
 	BOOL    m_bExplode;
+	BOOL    m_bCanBurnPlayer;
+	float   m_flDuration;
 	float   m_flEndTime;
 };
 
 LINK_ENTITY_TO_CLASS( env_sgpropfire, CShotgunPropFire )
 
-static void Shotgun_IgniteBarrel( CBaseEntity *pBarrel, CBasePlayer *pAttacker )
+void Fire_IgniteBarrel( CBaseEntity *pBarrel, CBasePlayer *pAttacker )
 {
-	if( !Shotgun_IsExplosiveBarrel( pBarrel ) )
+	if( !Fire_IsExplosiveBarrel( pBarrel ) )
 		return;
 
 	// No reiniciar el temporizador si el barril ya se esta quemando
@@ -295,11 +525,18 @@ static void Shotgun_IgniteBarrel( CBaseEntity *pBarrel, CBasePlayer *pAttacker )
 		pFire->m_hTarget = pBarrel;
 		pFire->m_hAttacker = pAttacker;
 		pFire->m_bExplode = TRUE;
+		pFire->m_bCanBurnPlayer = FALSE;
+		pFire->m_flDuration = 4.0f;
 		pFire->Spawn();
 	}
 }
 
-static void Shotgun_SpawnWorldFire( const Vector &vecPos, CBasePlayer *pAttacker )
+static void Shotgun_IgniteBarrel( CBaseEntity *pBarrel, CBasePlayer *pAttacker )
+{
+	Fire_IgniteBarrel( pBarrel, pAttacker );
+}
+
+void Fire_SpawnFloorFire( const Vector &vecPos, CBasePlayer *pAttacker, float flDuration, BOOL bCanBurnPlayer )
 {
 	CBaseEntity *pExisting = NULL;
 	while( ( pExisting = UTIL_FindEntityByClassname( pExisting, "env_sgpropfire" ) ) != NULL )
@@ -307,7 +544,11 @@ static void Shotgun_SpawnWorldFire( const Vector &vecPos, CBasePlayer *pAttacker
 		CShotgunPropFire *pFire = (CShotgunPropFire *)pExisting;
 		if( !pFire->m_bExplode && ( pFire->pev->origin - vecPos ).Length() < 28.0f )
 		{
-			pFire->m_flEndTime = gpGlobals->time + 10.0f;
+			if( bCanBurnPlayer )
+				pFire->m_bCanBurnPlayer = TRUE;
+			float flNewEnd = gpGlobals->time + flDuration;
+			if( flNewEnd > pFire->m_flEndTime )
+				pFire->m_flEndTime = flNewEnd;
 			return;
 		}
 	}
@@ -320,7 +561,39 @@ static void Shotgun_SpawnWorldFire( const Vector &vecPos, CBasePlayer *pAttacker
 		pFire->m_hTarget = NULL;
 		pFire->m_hAttacker = pAttacker;
 		pFire->m_bExplode = FALSE;
+		pFire->m_bCanBurnPlayer = bCanBurnPlayer;
+		pFire->m_flDuration = flDuration;
 		pFire->Spawn();
+	}
+}
+
+static void Shotgun_SpawnWorldFire( const Vector &vecPos, CBasePlayer *pAttacker )
+{
+	Fire_SpawnFloorFire( vecPos, pAttacker, 10.0f, FALSE );
+}
+
+void Fire_SpawnBurstAt( const Vector &vecPos, float flRadius, CBasePlayer *pAttacker, BOOL bExplodeCorpse )
+{
+	Shotgun_SpawnSprite( vecPos, g_iShotgunExplodeSprite, 14, 250 );
+
+	CBaseEntity *pEnt = NULL;
+	while( ( pEnt = UTIL_FindEntityInSphere( pEnt, vecPos, flRadius ) ) != NULL )
+	{
+		if( pEnt == pAttacker )
+			continue;
+
+		if( Fire_IsExplosiveBarrel( pEnt ) )
+		{
+			Fire_IgniteBarrel( pEnt, pAttacker );
+			continue;
+		}
+
+		if( !pEnt->MyMonsterPointer() || !pEnt->IsAlive() )
+			continue;
+		if( pAttacker && pAttacker->IRelationship( pEnt ) == R_AL )
+			continue;
+
+		Fire_IgniteNPC( pEnt, pAttacker, 30.0f, bExplodeCorpse );
 	}
 }
 #endif
@@ -359,9 +632,7 @@ void CShotgun::Precache( void )
 	PRECACHE_SOUND( "weapons/scock1.wav" );	// cock gun
 #if !CLIENT_DLL
 	PRECACHE_SOUND( "weapons/Shotgun/attack3.wav" );
-	g_iShotgunFireSprite    = PRECACHE_MODEL( "sprites/Fuego.spr" );
-	g_iShotgunExplodeSprite = PRECACHE_MODEL( "sprites/FuegoExplode.spr" );
-	g_iShotgunSmokeSprite   = PRECACHE_MODEL( "sprites/steam1.spr" );
+	Fire_EnsurePrecache();
 #endif
 
 	m_usSingleFire = PRECACHE_EVENT( 1, "events/shotgun1.sc" );

@@ -1094,21 +1094,60 @@ int CBaseMonster::DeadTakeDamage( entvars_t *pevInflictor, entvars_t *pevAttacke
 	}
 #endif
 	
-// Estilo Brutal Life: las balas y armas tambien destrozan cadaveres segun el dano del arma
+// Estilo Brutal Life balanceado: cadaveres pequenos (headcrab) explotan rapido;
+// cuerpos humanos (barney, soldado, cientifico, zombie) aguantan pistola/mp5 y vuelan facil con escopeta/.357/gauss/egon
 	if( bitsDamageType & ( DMG_GIB_CORPSE | DMG_BULLET | DMG_SLASH | DMG_ENERGYBEAM | DMG_SHOCK | DMG_BURN ) )
 	{
 		int iBlood = BloodColor();
-		if( iBlood != DONT_BLEED && pev->health > 0 )
+		if( iBlood != DONT_BLEED )
 			UTIL_BloodDrips( Center(), g_vecAttackDir * -1.0f, iBlood, (int)Q_min( flDamage * 2.0f, 80.0f ) );
 
-		if( pev->health <= flDamage )
+		if( bitsDamageType & DMG_ALWAYSGIB )
 		{
 			pev->health = -50;
 			Killed( pevAttacker, GIB_ALWAYS );
 			return 0;
 		}
-		// Acumula el dano real del arma (antes solo quitaba 0.1x)
-		pev->health -= flDamage;
+
+		struct CorpseDurability { edict_t *pent; float flHP; };
+		static CorpseDurability s_CorpsePool[64];
+		static int s_iCorpseNext = 0;
+
+		edict_t *pSelf = edict();
+		int iSlot = -1;
+		for( int c = 0; c < 64; c++ )
+		{
+			if( s_CorpsePool[c].pent == pSelf && s_CorpsePool[c].flHP > 0.0f )
+			{
+				iSlot = c;
+				break;
+			}
+		}
+
+		if( iSlot < 0 )
+		{
+			iSlot = s_iCorpseNext;
+			s_iCorpseNext = ( s_iCorpseNext + 1 ) % 64;
+			s_CorpsePool[iSlot].pent = pSelf;
+			BOOL bSmall = ( pev->size.z > 0.0f && pev->size.z < 40.0f );
+			s_CorpsePool[iSlot].flHP = bSmall ? 12.0f : Q_max( 65.0f, pev->max_health * 1.15f );
+		}
+
+		float flCorpseDmg = flDamage;
+		if( bitsDamageType & ( DMG_GIB_CORPSE | DMG_ENERGYBEAM | DMG_SHOCK ) )
+			flCorpseDmg *= 2.0f;
+		else if( flDamage >= 35.0f )
+			flCorpseDmg *= 1.8f; // .357, palanca fuerte, etc.
+
+		s_CorpsePool[iSlot].flHP -= flCorpseDmg;
+		if( s_CorpsePool[iSlot].flHP <= 0.0f )
+		{
+			s_CorpsePool[iSlot].pent = NULL;
+			s_CorpsePool[iSlot].flHP = 0.0f;
+			pev->health = -50;
+			Killed( pevAttacker, GIB_ALWAYS );
+			return 0;
+		}
 	}
 
 	return 1;
@@ -1186,6 +1225,9 @@ void RadiusDamage( Vector vecSrc, entvars_t *pevInflictor, entvars_t *pevAttacke
 	else
 		falloff = 1.0f;
 
+	// DMG_BLAST: skill.cfg solo controla el RADIO (flRadius); el dano real sale de esta curva en C++
+	const BOOL bIsBlast = ( ( bitsDamageType & DMG_BLAST ) && flDamage > 0.0f );
+
 	int bInWater = ( UTIL_PointContents( vecSrc ) == CONTENTS_WATER );
 
 	vecSrc.z += 1.0f;// in case grenade is lying on the ground
@@ -1225,9 +1267,99 @@ void RadiusDamage( Vector vecSrc, entvars_t *pevInflictor, entvars_t *pevAttacke
 					tr.flFraction = 0.0f;
 				}
 
-				// decrease damage for an ent that's farther from the bomb.
-				flAdjustedDamage = ( vecSrc - tr.vecEndPos ).Length() * falloff;
-				flAdjustedDamage = flDamage - flAdjustedDamage;
+				int iEntDmgBits = bitsDamageType;
+				BOOL bPlayerHevBlast = FALSE;
+				float flOldArmor = 0.0f;
+				float flOldHealth = 0.0f;
+
+				if( bIsBlast )
+				{
+					float flDist = ( vecSrc - tr.vecEndPos ).Length();
+					float flRatio = ( flRadius > 0.0f ) ? ( flDist / flRadius ) : 0.0f;
+					if( flRatio < 0.0f ) flRatio = 0.0f;
+					if( flRatio > 1.0f ) flRatio = 1.0f;
+
+					// Curva fija en C++: nucleo letal (<= 30% del radio) + caida fuerte hacia el borde
+					if( flRatio <= 0.30f )
+					{
+						flAdjustedDamage = 175.0f;
+					}
+					else
+					{
+						float flT = 1.0f - ( ( flRatio - 0.30f ) / 0.70f );
+						if( flT < 0.0f ) flT = 0.0f;
+						flAdjustedDamage = 130.0f * flT * flT;
+					}
+
+					if( pEntity->IsPlayer() )
+					{
+						flOldArmor = pEntity->pev->armorvalue;
+						flOldHealth = pEntity->pev->health;
+
+						if( flOldArmor > 0.0f )
+						{
+							// Con bateria HEV: casi no quita vida y gasta -15 de bateria exacta
+							if( flAdjustedDamage >= 20.0f )
+							{
+								flAdjustedDamage = Q_min( flAdjustedDamage * 0.05f, 8.0f );
+								if( flAdjustedDamage < 1.0f )
+									flAdjustedDamage = 1.0f;
+								bPlayerHevBlast = TRUE;
+								pEntity->pev->armorvalue = 0.0f; // evitar doble cobro en TakeDamage
+							}
+							else
+							{
+								flAdjustedDamage = 0.0f;
+							}
+						}
+						else
+						{
+							// Sin bateria: explosivo real; impacto directo desintegra
+							if( flRatio <= 0.32f )
+							{
+								flAdjustedDamage = Q_max( flOldHealth, 100.0f ) + 120.0f;
+								iEntDmgBits |= DMG_ALWAYSGIB;
+							}
+						}
+					}
+					else
+					{
+						// Resistencia realista para jefes y aliens pesados
+						BOOL bTankAlien = FALSE;
+						if( FClassnameIs( pEntity->pev, "monster_nihilanth" ) )
+						{
+							flAdjustedDamage *= 0.04f; // ni cosquillas
+							bTankAlien = TRUE;
+						}
+						else if( FClassnameIs( pEntity->pev, "monster_alien_grunt" ) )
+						{
+							flAdjustedDamage *= 0.32f; // resiste por su fisico
+							bTankAlien = TRUE;
+						}
+						else if( FClassnameIs( pEntity->pev, "monster_gargantua" )
+							|| FClassnameIs( pEntity->pev, "monster_bigmomma" )
+							|| FClassnameIs( pEntity->pev, "monster_ichthyosaur" )
+							|| FClassnameIs( pEntity->pev, "monster_apache" )
+							|| FClassnameIs( pEntity->pev, "monster_osprey" )
+							|| FClassnameIs( pEntity->pev, "monster_tentacle" ) )
+						{
+							flAdjustedDamage *= 0.45f;
+							bTankAlien = TRUE;
+						}
+
+						// Humanos, soldados y enemigos normales se desintegran en el nucleo
+						if( !bTankAlien && flRatio <= 0.38f && flAdjustedDamage >= pEntity->pev->health )
+						{
+							iEntDmgBits |= DMG_ALWAYSGIB;
+						}
+					}
+				}
+				else
+				{
+					// Comportamiento original para ataques no explosivos (ej. Houndeye sonico)
+					flAdjustedDamage = ( vecSrc - tr.vecEndPos ).Length() * falloff;
+					flAdjustedDamage = flDamage - flAdjustedDamage;
+				}
 
 				if( flAdjustedDamage < 0.0f )
 				{
@@ -1235,21 +1367,42 @@ void RadiusDamage( Vector vecSrc, entvars_t *pevInflictor, entvars_t *pevAttacke
 				}
 
 				// ALERT( at_console, "hit %s\n", STRING( pEntity->pev->classname ) );
-				if( tr.flFraction != 1.0f )
+				if( flAdjustedDamage > 0.0f )
 				{
-					ClearMultiDamage();
-					pEntity->TraceAttack( pevInflictor, flAdjustedDamage, ( tr.vecEndPos - vecSrc ).Normalize(), &tr, bitsDamageType );
-					ApplyMultiDamage( pevInflictor, pevAttacker );
+					if( tr.flFraction != 1.0f )
+					{
+						ClearMultiDamage();
+						pEntity->TraceAttack( pevInflictor, flAdjustedDamage, ( tr.vecEndPos - vecSrc ).Normalize(), &tr, iEntDmgBits );
+						ApplyMultiDamage( pevInflictor, pevAttacker );
+					}
+					else
+					{
+						pEntity->TakeDamage( pevInflictor, pevAttacker, flAdjustedDamage, iEntDmgBits );
+					}
 				}
-				else
+
+				if( bPlayerHevBlast )
 				{
-					pEntity->TakeDamage ( pevInflictor, pevAttacker, flAdjustedDamage, bitsDamageType );
+					if( pEntity->pev->health < flOldHealth )
+					{
+						float flNewArmor = Q_max( 0.0f, flOldArmor - 15.0f );
+						pEntity->pev->armorvalue = flNewArmor;
+						if( flNewArmor <= 0.0f && flOldArmor > 0.0f )
+						{
+							EMIT_SOUND( pEntity->edict(), CHAN_AUTO, "player/gordon/armor_empty.wav", 1.0f, ATTN_NONE );
+						}
+					}
+					else
+					{
+						// Si Inmortal / Escudo bloqueo el dano, devolver bateria intacta
+						pEntity->pev->armorvalue = flOldArmor;
+					}
 				}
 			}
 		}
 	}
 
-	if( ( bitsDamageType & DMG_BLAST ) && flDamage > 0.0f )
+	if( bIsBlast )
 	{
 		ExplosionCameraShake( vecSrc, flRadius );
 	}

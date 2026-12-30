@@ -124,6 +124,62 @@ void CSquidSpit::Shoot( entvars_t *pevOwner, Vector vecStart, Vector vecVelocity
 	pSpit->pev->nextthink = gpGlobals->time + 0.1f;
 }
 
+class CAcidDot : public CBaseEntity
+{
+public:
+	void Spawn( void )
+	{
+		pev->solid = SOLID_NOT;
+		pev->movetype = MOVETYPE_NONE;
+		pev->effects = EF_NODRAW;
+		m_flEndTime = gpGlobals->time + 12.0f;
+		SetThink( &CAcidDot::AcidThink );
+		pev->nextthink = gpGlobals->time + 3.0f;
+	}
+
+	void EXPORT AcidThink( void )
+	{
+		CBaseEntity *pTarget = m_hTarget;
+		if( !pTarget || !pTarget->IsAlive() || gpGlobals->time >= m_flEndTime )
+		{
+			UTIL_Remove( this );
+			return;
+		}
+		pTarget->TakeDamage( pev, pev, 1.0f, DMG_ACID );
+		pev->nextthink = gpGlobals->time + 3.0f;
+	}
+
+	EHANDLE m_hTarget;
+	float m_flEndTime;
+};
+
+LINK_ENTITY_TO_CLASS( env_acid_dot, CAcidDot )
+
+static void Bullsquid_ApplyAcid( CBaseEntity *pPlayer )
+{
+	if( !pPlayer || !pPlayer->IsPlayer() )
+		return;
+
+	CBaseEntity *pExisting = NULL;
+	while( ( pExisting = UTIL_FindEntityByClassname( pExisting, "env_acid_dot" ) ) != NULL )
+	{
+		CAcidDot *pDot = (CAcidDot *)pExisting;
+		if( pDot->m_hTarget.Get() == pPlayer->edict() )
+		{
+			pDot->m_flEndTime = gpGlobals->time + 12.0f;
+			return;
+		}
+	}
+
+	CAcidDot *pDot = GetClassPtr( (CAcidDot *)NULL );
+	if( pDot )
+	{
+		pDot->pev->classname = MAKE_STRING( "env_acid_dot" );
+		pDot->m_hTarget = pPlayer;
+		pDot->Spawn();
+	}
+}
+
 void CSquidSpit::Touch( CBaseEntity *pOther )
 {
 	TraceResult tr;
@@ -167,7 +223,12 @@ void CSquidSpit::Touch( CBaseEntity *pOther )
 	}
 	else
 	{
-		pOther->TakeDamage( pev, pev, gSkillData.bullsquidDmgSpit, DMG_GENERIC );
+		pOther->TakeDamage( pev, pev, gSkillData.bullsquidDmgSpit, DMG_ACID );
+		if( pOther->IsPlayer() )
+		{
+			// El traje detecta acido y lo va neutralizando: -1 HP cada 3 segundos
+			Bullsquid_ApplyAcid( pOther );
+		}
 	}
 
 	SetThink( &CBaseEntity::SUB_Remove );
@@ -307,6 +368,10 @@ int CBullsquid::TakeDamage( entvars_t *pevInflictor, entvars_t *pevAttacker, flo
 		// don't forget about headcrabs if it was a headcrab that hurt the squid.
 		m_flLastHurtTime = gpGlobals->time;
 	}
+
+	// Resistencia natural del Bullsquid contra balas y cortes
+	if( bitsDamageType & ( DMG_BULLET | DMG_SLASH | DMG_CLUB ) )
+		flDamage *= 0.72f;
 
 	return CBaseMonster::TakeDamage( pevInflictor, pevAttacker, flDamage, bitsDamageType );
 }
@@ -582,10 +647,9 @@ void CBullsquid::HandleAnimEvent( MonsterEvent_t *pEvent )
 
 				if( pHurt )
 				{
-					//pHurt->pev->punchangle.z = -15.0f;
-					//pHurt->pev->punchangle.x = -45.0f;
-					pHurt->pev->velocity = pHurt->pev->velocity - gpGlobals->v_forward * 100.0f;
-					pHurt->pev->velocity = pHurt->pev->velocity + gpGlobals->v_up * 100.0f;
+					pHurt->pev->punchangle.x = -8.0f;
+					pHurt->pev->flags &= ~FL_ONGROUND;
+					pHurt->pev->velocity = pHurt->pev->velocity + gpGlobals->v_forward * 165.0f + gpGlobals->v_up * 120.0f;
 				}
 			}
 			break;
@@ -597,8 +661,9 @@ void CBullsquid::HandleAnimEvent( MonsterEvent_t *pEvent )
 				{
 					pHurt->pev->punchangle.z = -20.0f;
 					pHurt->pev->punchangle.x = 20.0f;
-					pHurt->pev->velocity = pHurt->pev->velocity + gpGlobals->v_right * 200.0f;
-					pHurt->pev->velocity = pHurt->pev->velocity + gpGlobals->v_up * 100.0f;
+					// Segundo ataque (coletazo): te manda a volar un poco sin exagerar
+					pHurt->pev->flags &= ~FL_ONGROUND;
+					pHurt->pev->velocity = pHurt->pev->velocity + gpGlobals->v_forward * 210.0f + gpGlobals->v_right * 260.0f + gpGlobals->v_up * 205.0f;
 				}
 			}
 			break;

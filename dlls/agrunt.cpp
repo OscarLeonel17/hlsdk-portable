@@ -515,48 +515,44 @@ void CAGrunt::HandleAnimEvent( MonsterEvent_t *pEvent )
 		break;
 
 	case AGRUNT_AE_LEFT_PUNCH:
-		{
-			CBaseEntity *pHurt = CheckTraceHullAttack( AGRUNT_MELEE_DIST, gSkillData.agruntDmgPunch, DMG_CLUB );
-
-			if( pHurt )
-			{
-				pHurt->pev->punchangle.y = -25.0f;
-				pHurt->pev->punchangle.x = 8.0f;
-
-				// OK to use gpGlobals without calling MakeVectors, cause CheckTraceHullAttack called it above.
-				if( pHurt->IsPlayer() )
-				{
-					// this is a player. Knock him around.
-					pHurt->pev->velocity = pHurt->pev->velocity + gpGlobals->v_right * 250.0f;
-				}
-
-				EMIT_SOUND_DYN( ENT( pev ), CHAN_WEAPON, RANDOM_SOUND_ARRAY( pAttackHitSounds ), 1.0f, ATTN_NORM, 0, 100 + RANDOM_LONG( -5, 5 ) );
-
-				Vector vecArmPos, vecArmAng;
-				GetAttachment( 0, vecArmPos, vecArmAng );
-				SpawnBlood( vecArmPos, pHurt->BloodColor(), 25 );// a little surface blood.
-			}
-			else
-			{
-				// Play a random attack miss sound
-				EMIT_SOUND_DYN( ENT( pev ), CHAN_WEAPON, RANDOM_SOUND_ARRAY( pAttackMissSounds ), 1.0f, ATTN_NORM, 0, 100 + RANDOM_LONG( -5, 5 ) );
-			}
-		}
-		break;
 	case AGRUNT_AE_RIGHT_PUNCH:
 		{
+			const BOOL bRightPunch = ( pEvent->event == AGRUNT_AE_RIGHT_PUNCH );
 			CBaseEntity *pHurt = CheckTraceHullAttack( AGRUNT_MELEE_DIST, gSkillData.agruntDmgPunch, DMG_CLUB );
 
 			if( pHurt )
 			{
-				pHurt->pev->punchangle.y = 25.0f;
-				pHurt->pev->punchangle.x = 8.0f;
+				pHurt->pev->punchangle.y = bRightPunch ? 25.0f : -25.0f;
+				pHurt->pev->punchangle.x = 10.0f;
 
-				// OK to use gpGlobals without calling MakeVectors, cause CheckTraceHullAttack called it above.
+				// Direccion desde la perspectiva de la victima: golpe derecho empuja derecha, izquierdo empuja izquierda
+				Vector vecAway = pHurt->pev->origin - pev->origin;
+				vecAway.z = 0.0f;
+				if( vecAway.Length() > 0.001f )
+					vecAway = vecAway.Normalize();
+				else
+					vecAway = gpGlobals->v_forward;
+
+				Vector vecVictimRight( -vecAway.y, vecAway.x, 0.0f );
+				float flSideSign = bRightPunch ? 1.0f : -1.0f;
+
 				if( pHurt->IsPlayer() )
 				{
-					// this is a player. Knock him around.
-					pHurt->pev->velocity = pHurt->pev->velocity + gpGlobals->v_right * -250.0f;
+					// El traje HEV reduce el empuje y absorbe parte del impacto
+					BOOL bHasHev = ( pHurt->pev->armorvalue > 0.0f );
+					float flSide = bHasHev ? 190.0f : 310.0f;
+					float flBack = bHasHev ? 80.0f : 140.0f;
+					float flUp   = bHasHev ? 85.0f : 135.0f;
+					pHurt->pev->velocity = pHurt->pev->velocity + vecVictimRight * ( flSide * flSideSign ) + vecAway * flBack;
+					pHurt->pev->velocity.z = Q_max( pHurt->pev->velocity.z, flUp );
+					pHurt->pev->flags &= ~FL_ONGROUND;
+				}
+				else if( pHurt->pev->movetype == MOVETYPE_STEP || pHurt->pev->movetype == MOVETYPE_WALK )
+				{
+					// Soldados y otros NPCs salen semi-volando con el golpetazo
+					pHurt->pev->flags &= ~FL_ONGROUND;
+					pHurt->pev->origin.z += 4.0f;
+					pHurt->pev->velocity = vecAway * 270.0f + vecVictimRight * ( 210.0f * flSideSign ) + Vector( 0.0f, 0.0f, 255.0f );
 				}
 
 				EMIT_SOUND_DYN( ENT( pev ), CHAN_WEAPON, RANDOM_SOUND_ARRAY( pAttackHitSounds ), 1.0f, ATTN_NORM, 0, 100 + RANDOM_LONG( -5, 5 ) );

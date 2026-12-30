@@ -91,6 +91,9 @@ public:
 	void RunTask( Task_t *pTask );
 	void SonicAttack( void );
 	void PrescheduleThink( void );
+	void Killed( entvars_t *pevAttacker, int iGib );
+	int TakeDamage( entvars_t *pevInflictor, entvars_t *pevAttacker, float flDamage, int bitsDamageType );
+	void EXPORT DeathChargeThink( void );
 	void SetActivity( Activity NewActivity );
 	void WriteBeamColor( void );
 	BOOL CheckRangeAttack1( float flDot, float flDist );
@@ -109,6 +112,9 @@ public:
 	BOOL m_fAsleep;// some houndeyes sleep in idle mode if this is set, the houndeye is lying down
 	BOOL m_fDontBlink;// don't try to open/close eye if this bit is set!
 	Vector	m_vecPackCenter; // the center of the pack. The leader maintains this by averaging the origins of all pack members.
+	BOOL m_bDeathCharging;
+	float m_flDeathChargeTime;
+	float m_flLastSurvivorFlee;
 };
 
 LINK_ENTITY_TO_CLASS( monster_houndeye, CHoundeye )
@@ -119,6 +125,9 @@ TYPEDESCRIPTION	CHoundeye::m_SaveData[] =
 	DEFINE_FIELD( CHoundeye, m_fAsleep, FIELD_BOOLEAN ),
 	DEFINE_FIELD( CHoundeye, m_fDontBlink, FIELD_BOOLEAN ),
 	DEFINE_FIELD( CHoundeye, m_vecPackCenter, FIELD_POSITION_VECTOR ),
+	DEFINE_FIELD( CHoundeye, m_bDeathCharging, FIELD_BOOLEAN ),
+	DEFINE_FIELD( CHoundeye, m_flDeathChargeTime, FIELD_TIME ),
+	DEFINE_FIELD( CHoundeye, m_flLastSurvivorFlee, FIELD_TIME ),
 };
 
 IMPLEMENT_SAVERESTORE( CHoundeye, CSquadMonster )
@@ -331,6 +340,9 @@ void CHoundeye::Spawn()
 	m_MonsterState		= MONSTERSTATE_NONE;
 	m_fAsleep		= FALSE; // everyone spawns awake
 	m_fDontBlink		= FALSE;
+	m_bDeathCharging	= FALSE;
+	m_flDeathChargeTime	= 0.0f;
+	m_flLastSurvivorFlee	= 0.0f;
 	m_afCapability		|= bits_CAP_SQUAD;
 
 	MonsterInit();
@@ -543,6 +555,83 @@ void CHoundeye::WriteBeamColor( void )
 //=========================================================
 // SonicAttack
 //=========================================================
+int CHoundeye::TakeDamage( entvars_t *pevInflictor, entvars_t *pevAttacker, float flDamage, int bitsDamageType )
+{
+	// Si el cadaver estaba cargando la onda sonica y le disparas, se desactiva!
+	if( m_bDeathCharging && !IsAlive() )
+	{
+		m_bDeathCharging = FALSE;
+		pev->renderfx = kRenderFxNone;
+		pev->rendercolor = Vector( 0, 0, 0 );
+		SetThink( NULL );
+	}
+	return CSquadMonster::TakeDamage( pevInflictor, pevAttacker, flDamage, bitsDamageType );
+}
+
+void CHoundeye::DeathChargeThink( void )
+{
+	if( !m_bDeathCharging )
+		return;
+
+	if( gpGlobals->time >= m_flDeathChargeTime )
+	{
+		m_bDeathCharging = FALSE;
+		pev->renderfx = kRenderFxNone;
+		pev->rendercolor = Vector( 0, 0, 0 );
+		SonicAttack();
+		SetThink( NULL );
+		return;
+	}
+
+	pev->nextthink = gpGlobals->time + 0.1f;
+}
+
+void CHoundeye::Killed( entvars_t *pevAttacker, int iGib )
+{
+	// Al morir: avisar a la manada. Si solo queda 1 vivo, huye con miedo.
+	CBaseEntity *pOther = NULL;
+	while( ( pOther = UTIL_FindEntityInSphere( pOther, pev->origin, 560.0f ) ) != NULL )
+	{
+		if( pOther == this || !pOther->IsAlive() )
+			continue;
+		if( !FClassnameIs( pOther->pev, "monster_houndeye" ) )
+			continue;
+
+		CHoundeye *pAlly = (CHoundeye *)pOther;
+		int iPackAlive = 0;
+		CBaseEntity *pCheck = NULL;
+		while( ( pCheck = UTIL_FindEntityInSphere( pCheck, pAlly->pev->origin, 560.0f ) ) != NULL )
+		{
+			if( pCheck == this || !pCheck->IsAlive() )
+				continue;
+			if( FClassnameIs( pCheck->pev, "monster_houndeye" ) )
+				iPackAlive++;
+		}
+		if( iPackAlive <= 1 )
+		{
+			pAlly->m_flLastSurvivorFlee = gpGlobals->time + 8.0f;
+			if( pevAttacker && !FNullEnt( pevAttacker ) )
+				pAlly->m_hEnemy = CBaseEntity::Instance( pevAttacker );
+			pAlly->WarnSound();
+		}
+	}
+
+	CSquadMonster::Killed( pevAttacker, iGib );
+
+	// 35% de probabilidad de que el cadaver cargue y explote con onda sonica si no le disparan
+	if( iGib != GIB_ALWAYS && pev->modelindex != 0 && RANDOM_LONG( 0, 99 ) < 35 )
+	{
+		m_bDeathCharging = TRUE;
+		m_flDeathChargeTime = gpGlobals->time + 1.8f;
+		pev->takedamage = DAMAGE_YES;
+		pev->renderfx = kRenderFxPulseFast;
+		pev->rendercolor = Vector( 90, 180, 255 );
+		WarmUpSound();
+		SetThink( &CHoundeye::DeathChargeThink );
+		pev->nextthink = gpGlobals->time + 0.1f;
+	}
+}
+
 void CHoundeye::SonicAttack( void )
 {
 	float flAdjustedDamage;
@@ -1254,6 +1343,11 @@ Schedule_t *CHoundeye::GetScheduleOfType( int Type )
 //=========================================================
 Schedule_t *CHoundeye::GetSchedule( void )
 {
+	if( gpGlobals->time < m_flLastSurvivorFlee && m_hEnemy != 0 )
+	{
+		return GetScheduleOfType( SCHED_TAKE_COVER_FROM_ENEMY );
+	}
+
 	switch( m_MonsterState )
 	{
 	case MONSTERSTATE_COMBAT:
