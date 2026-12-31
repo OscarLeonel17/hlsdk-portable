@@ -625,6 +625,7 @@ static void V_UpdateViewModelAnims( struct ref_params_s *pparams, cl_entity_t *v
 	static float s_flFireAnimTime = -1.0f;
 	static float s_flFireEnd = 0.0f;
 	static int   s_iAttack3BtnState = -1;
+	static int   s_iSilencerBtnState = -1;
 
 	if ( pparams->time < s_flLastTime - 0.1f )
 	{
@@ -640,6 +641,7 @@ static void V_UpdateViewModelAnims( struct ref_params_s *pparams, cl_entity_t *v
 		s_flFireAnimTime = -1.0f;
 		s_flFireEnd = 0.0f;
 		s_iAttack3BtnState = -1;
+		s_iSilencerBtnState = -1;
 		g_bContraCancelLockPending = false;
 		g_flContraCancelLockUntil = 0.0f;
 		g_bContraForceSeq = false;
@@ -673,6 +675,11 @@ static void V_UpdateViewModelAnims( struct ref_params_s *pparams, cl_entity_t *v
 			s_iAttack3BtnState = 0;
 			gEngfuncs.pfnClientCmd( "touch_hide wpn_Sattack3\n" );
 		}
+		if ( s_iSilencerBtnState != 0 )
+		{
+			s_iSilencerBtnState = 0;
+			gEngfuncs.pfnClientCmd( "_silencer_btn_hide\n" );
+		}
 		return;
 	}
 
@@ -682,6 +689,14 @@ static void V_UpdateViewModelAnims( struct ref_params_s *pparams, cl_entity_t *v
 	{
 		s_iAttack3BtnState = iWantAttack3;
 		gEngfuncs.pfnClientCmd( iWantAttack3 ? "touch_show wpn_Sattack3\n" : "touch_hide wpn_Sattack3\n" );
+	}
+
+	// Boton del silenciador (solo con la pistola Glock, vivo y fuera de Game Over / espectador)
+	int iWantSilencer = ( !g_bRespawnCamActive && !g_iUser1 && !pparams->spectator && !gEngfuncs.IsSpectateOnly() && strstr( szVMName, "9mmhandgun" ) != NULL ) ? 1 : 0;
+	if ( iWantSilencer != s_iSilencerBtnState )
+	{
+		s_iSilencerBtnState = iWantSilencer;
+		gEngfuncs.pfnClientCmd( iWantSilencer ? "_silencer_btn_show\n" : "_silencer_btn_hide\n" );
 	}
 
 	// La palanca se controla en dlls/crowbar.cpp (aqui tambien aseguramos la animacion de contraataque)
