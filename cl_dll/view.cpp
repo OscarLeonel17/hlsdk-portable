@@ -65,10 +65,20 @@ static void Cmd_LegsKick( void )
 	Legs_TriggerKick( iMode );
 }
 
-static int s_iGlockSilenced = 0;
+static int   s_iGlockSilenced = 0;
+static float s_flGlockSilencerBusyUntil = 0.0f;
+
 extern "C" int CL_IsGlockSilenced( void )
 {
 	return s_iGlockSilenced;
+}
+
+extern "C" int CL_IsGlockSilencerBusy( void )
+{
+	float flNow = gEngfuncs.GetClientTime();
+	if( flNow < s_flGlockSilencerBusyUntil - 10.0f )
+		s_flGlockSilencerBusyUntil = 0.0f;
+	return ( flNow < s_flGlockSilencerBusyUntil ) ? 1 : 0;
 }
 
 static void Cmd_GlockSilencer( void )
@@ -77,6 +87,15 @@ static void Cmd_GlockSilencer( void )
 	{
 		const char *psz = gEngfuncs.Cmd_Argv( 1 );
 		s_iGlockSilenced = ( psz[0] == '1' ) ? 1 : 0;
+	}
+}
+
+static void Cmd_GlockSilencerBusy( void )
+{
+	if( gEngfuncs.Cmd_Argc() >= 2 )
+	{
+		float flDur = (float)atof( gEngfuncs.Cmd_Argv( 1 ) );
+		s_flGlockSilencerBusyUntil = ( flDur > 0.0f ) ? ( gEngfuncs.GetClientTime() + flDur ) : 0.0f;
 	}
 }
 
@@ -578,6 +597,15 @@ extern "C" int CL_FindViewModelSequence( const char *pszName )
 	return V_FindSeqByName( pstudiohdr, pszName );
 }
 
+extern "C" float CL_GetViewModelSeqDuration( int iSeq, float flFallback )
+{
+	cl_entity_t *view = gEngfuncs.GetViewModel();
+	if ( !view || !view->model )
+		return flFallback;
+	studiohdr_t *pstudiohdr = (studiohdr_t *)IEngineStudio.Mod_Extradata( view->model );
+	return V_GetSeqPlayDuration( pstudiohdr, iSeq, flFallback );
+}
+
 // Controla:
 // 1) Revolver (.357): ironsight (2 brazos loop) e ironsightfire al disparar apuntando
 // 2) Animaciones de +supercorrer (runstart -> run1 -> runend) en todas las armas de fuego
@@ -698,9 +726,24 @@ static void V_UpdateViewModelAnims( struct ref_params_s *pparams, cl_entity_t *v
 	g_bContraForceSeq = false;
 	g_bCustomViewAnimActive = false;
 
-	// Mantener visible/oculto el silenciador de la pistola en todas las animaciones (incluido correr)
+	// La pistola (v_9mmhandgun.mdl) se controla en dlls/glock.cpp igual que crowbar.cpp
 	if ( szVMName && strstr( szVMName, "9mmhandgun" ) != NULL )
+	{
 		view->curstate.body = s_iGlockSilenced ? 1 : 0;
+		g_flContraCancelLockUntil = 0.0f;
+		g_bCustomViewAnimActive = ( CL_IsGlockSilencerBusy() != 0 );
+		s_szLastModel[0] = 0;
+		s_iRunState = 0;
+		s_flRunStateEnd = 0.0f;
+		s_flRunAnimStart = 0.0f;
+		s_bAimFirePlaying = false;
+		s_flAimFireEnd = 0.0f;
+		s_flAimFireAnimTime = -1.0f;
+		s_iFireSeq = -1;
+		s_flFireAnimTime = -1.0f;
+		s_flFireEnd = 0.0f;
+		return;
+	}
 
 	// Al cambiar de arma, deja correr su Deploy() limpio
 	if ( strcmp( szVMName, s_szLastModel ) != 0 )
@@ -2916,6 +2959,7 @@ void V_Init( void )
 	gEngfuncs.pfnAddCommand( "_tp_shoulder_swap", Cmd_TPShoulderSwap );
 	gEngfuncs.pfnAddCommand( "_legs_kick", Cmd_LegsKick );
 	gEngfuncs.pfnAddCommand( "_glock_silencer", Cmd_GlockSilencer );
+	gEngfuncs.pfnAddCommand( "_glock_silencer_busy", Cmd_GlockSilencerBusy );
 	gEngfuncs.pfnAddCommand( "spin180", Cmd_Spin180 );
 	gEngfuncs.pfnAddCommand( "+spin180", Cmd_Spin180 );
 	gEngfuncs.pfnAddCommand( "-spin180", Cmd_Spin180Up );

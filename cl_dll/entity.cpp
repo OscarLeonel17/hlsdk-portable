@@ -30,6 +30,7 @@ extern engine_studio_api_t IEngineStudio;
 void Game_AddObjects( void );
 extern "C" int CL_IsThirdPerson( void );
 extern vec3_t v_origin;
+extern vec3_t v_angles;
 
 int g_iAlive = 1;
 
@@ -39,6 +40,7 @@ int g_iAlive = 1;
 
 static cl_entity_t g_PlayerFP;
 static cl_entity_t g_PlayerShadow;
+static cl_entity_t g_KickViewEnt;
 static cvar_t *cl_fp_shadow = NULL;
 static cvar_t *cl_fp_shadow_z = NULL;
 static vec3_t s_vecPredictedOrigin( 0.0f, 0.0f, 0.0f );
@@ -72,9 +74,9 @@ static bool IsFirstPersonShadowActive( void )
 	return true;
 }
 
-static int   s_iLegsKickMode = 0;       // 0 = nada, 1 = kick (#77), 2 = kickdown (#78)
+static int   s_iLegsKickMode = 0;       // 0 = nada, 1 = kick (miss, seq 0), 2 = kickhit (hit, seq 1)
 static float s_flLegsKickStart = -10.0f;
-static float s_flLegsKickDur = 1.15f;
+static float s_flLegsKickDur = 0.37f;
 
 void Legs_TriggerKick( int iMode )
 {
@@ -86,6 +88,22 @@ void Legs_TriggerKick( int iMode )
 	s_iLegsKickMode = ( iMode == 2 ) ? 2 : 1;
 	s_flLegsKickStart = gEngfuncs.GetClientTime();
 	s_flLegsKickDur = -1.0f;
+}
+
+static void Legs_UpdateKickTimer( float flNow )
+{
+	if( s_iLegsKickMode <= 0 )
+		return;
+
+	if( flNow < s_flLegsKickStart )
+		s_flLegsKickStart = flNow;
+
+	float flDur = s_flLegsKickDur;
+	if( flDur <= 0.0f )
+		flDur = ( s_iLegsKickMode == 2 ) ? ( 15.0f / 30.0f + 0.03f ) : ( 10.0f / 30.0f + 0.03f );
+
+	if( ( flNow - s_flLegsKickStart ) >= flDur )
+		s_iLegsKickMode = 0;
 }
 
 static bool ContainsInsensitive( const char *haystack, const char *needle )
@@ -470,7 +488,8 @@ static void UpdateFirstPersonBody( void )
 	g_PlayerFP.curstate.scale = 1.0f;
 	g_PlayerFP.curstate.msg_time = flNow;
 	g_PlayerFP.curstate.weaponmodel = 0;
-	g_PlayerFP.curstate.body = 0;
+	// Oculta pierna_derecha (Submodel 2 -> body = 1) mientras se dibuja v_kick.mdl
+	g_PlayerFP.curstate.body = ( s_iLegsKickMode > 0 ) ? 1 : 0;
 	g_PlayerFP.curstate.movetype = MOVETYPE_NONE;
 	g_PlayerFP.curstate.solid = SOLID_NOT;
 	g_PlayerFP.curstate.framerate = ( s_flSmoothSpeed2D > 330.0f ) ? 1.15f : 1.0f;
@@ -527,11 +546,6 @@ static void UpdateFirstPersonBody( void )
 	if( seqJump < 0 ) seqJump = FindSequenceByName( mod, "hop" );
 	if( seqJump < 0 ) seqJump = FindSequenceBySub( mod, "jump" );
 
-	int seqKick = FindSequenceByName( mod, "kick" );
-	if( seqKick < 0 ) seqKick = 77;
-	int seqKickDown = FindSequenceByName( mod, "kickdown" );
-	if( seqKickDown < 0 ) seqKickDown = 78;
-
 	int seqSwim = FindSequenceByName( mod, "swim" );
 	if( seqSwim < 0 ) seqSwim = FindSequenceBySub( mod, "swim" );
 	int seqTread = FindSequenceByName( mod, "treadwater" );
@@ -562,45 +576,7 @@ static void UpdateFirstPersonBody( void )
 
 	int targetSeq = seqIdle;
 	bool bIsJumpSeq = false;
-	bool bKickActive = false;
-	if( s_iLegsKickMode > 0 )
-	{
-		if( flNow < s_flLegsKickStart )
-			s_flLegsKickStart = flNow;
-
-		int wantKickSeq = ( s_iLegsKickMode == 2 ) ? seqKickDown : seqKick;
-		if( s_flLegsKickDur < 0.0f )
-		{
-			studiohdr_t *phdrKick = (studiohdr_t *)IEngineStudio.Mod_Extradata( mod );
-			if( phdrKick && wantKickSeq >= 0 && wantKickSeq < phdrKick->numseq )
-			{
-				mstudioseqdesc_t *pKickDesc = (mstudioseqdesc_t *)( (byte *)phdrKick + phdrKick->seqindex ) + wantKickSeq;
-				if( pKickDesc->fps > 0.0f && pKickDesc->numframes > 1 )
-					s_flLegsKickDur = (float)( pKickDesc->numframes - 1 ) / pKickDesc->fps;
-				else
-					s_flLegsKickDur = 1.125f;
-			}
-			else
-			{
-				s_flLegsKickDur = 1.125f;
-			}
-		}
-
-		if( ( flNow - s_flLegsKickStart ) >= s_flLegsKickDur )
-			s_iLegsKickMode = 0;
-		else
-		{
-			targetSeq = wantKickSeq;
-			bIsJumpSeq = true;
-			bKickActive = true;
-		}
-	}
-
-	if( bKickActive )
-	{
-		// Mantiene kick / kickdown activo hasta terminar
-	}
-	else if( iWaterLevel >= 2 && s_bInAir && ( seqSwim >= 0 || seqTread >= 0 ) )
+	if( iWaterLevel >= 2 && s_bInAir && ( seqSwim >= 0 || seqTread >= 0 ) )
 	{
 		// nadando / flotando
 		if( s_flSmoothSpeed2D > 20.0f && seqSwim >= 0 )
@@ -1014,6 +990,144 @@ static void UpdateFirstPersonShadow( void )
 	gEngfuncs.CL_CreateVisibleEntity( ET_NORMAL, &g_PlayerShadow );
 }
 
+static void UpdateFirstPersonKick( void )
+{
+	if( s_iLegsKickMode <= 0 )
+		return;
+
+	if( !g_iAlive || g_iUser1 || CL_IsThirdPerson() )
+		return;
+
+	cl_entity_t *player = gEngfuncs.GetLocalPlayer();
+	if( !player )
+		return;
+
+	static struct model_s *s_pKickMod = NULL;
+	static int s_iKickModIdx = 0;
+	static bool s_bKickReported = false;
+	if( !s_pKickMod || s_iKickModIdx <= 0 )
+	{
+		s_pKickMod = gEngfuncs.CL_LoadModel( "models/v_kick.mdl", &s_iKickModIdx );
+		if( !s_pKickMod )
+			s_pKickMod = IEngineStudio.Mod_ForName( "models/v_kick.mdl", 0 );
+		if( !s_pKickMod )
+		{
+			if( !s_bKickReported )
+			{
+				s_bKickReported = true;
+				gEngfuncs.Con_Printf( "[kick] NO se pudo cargar models/v_kick.mdl\n" );
+			}
+			s_iLegsKickMode = 0;
+			return;
+		}
+	}
+
+	float flNow = gEngfuncs.GetClientTime();
+	if( flNow < s_flLegsKickStart )
+		s_flLegsKickStart = flNow;
+
+	int iWantSeq = ( s_iLegsKickMode == 2 ) ? 1 : 0; // 0 = kick (miss, 11f), 1 = kickhit (hit, 16f)
+	studiohdr_t *phdr = (studiohdr_t *)IEngineStudio.Mod_Extradata( s_pKickMod );
+	if( !s_bKickReported )
+	{
+		s_bKickReported = true;
+		gEngfuncs.Con_Printf( "[kick] OK models/v_kick.mdl cargado index=%d numseq=%d\n", s_iKickModIdx, phdr ? phdr->numseq : -1 );
+	}
+	if( phdr && iWantSeq >= phdr->numseq )
+		iWantSeq = 0;
+
+	mstudioseqdesc_t *pDesc = NULL;
+	if( phdr && iWantSeq >= 0 && iWantSeq < phdr->numseq )
+		pDesc = (mstudioseqdesc_t *)( (byte *)phdr + phdr->seqindex ) + iWantSeq;
+
+	float flAnimLen = ( iWantSeq == 1 ) ? ( 15.0f / 30.0f ) : ( 10.0f / 30.0f );
+	if( pDesc && pDesc->fps > 0.0f && pDesc->numframes > 1 )
+		flAnimLen = (float)( pDesc->numframes - 1 ) / pDesc->fps;
+
+	if( s_flLegsKickDur <= 0.0f )
+		s_flLegsKickDur = flAnimLen + 0.03f;
+
+	float flElapsed = flNow - s_flLegsKickStart;
+	if( flElapsed >= s_flLegsKickDur )
+	{
+		s_iLegsKickMode = 0;
+		return;
+	}
+
+	float flPhase = ( flAnimLen > 0.001f ) ? ( flElapsed / flAnimLen ) : 0.0f;
+	if( flPhase < 0.0f ) flPhase = 0.0f;
+	if( flPhase > 1.0f ) flPhase = 1.0f;
+
+	vec3_t vecCamOrg, vecCamAng;
+	if( Length( v_origin ) > 0.01f )
+	{
+		VectorCopy( v_origin, vecCamOrg );
+		VectorCopy( v_angles, vecCamAng );
+	}
+	else
+	{
+		vec3_t vecViewOfs;
+		gEngfuncs.pEventAPI->EV_LocalPlayerViewheight( vecViewOfs );
+		VectorAdd( player->origin, vecViewOfs, vecCamOrg );
+		gEngfuncs.GetViewAngles( vecCamAng );
+	}
+
+	memset( &g_KickViewEnt, 0, sizeof( g_KickViewEnt ) );
+	g_KickViewEnt.player = 0;
+	g_KickViewEnt.index = 0;
+	g_KickViewEnt.model = s_pKickMod;
+	g_KickViewEnt.curstate.entityType = ET_NORMAL;
+	g_KickViewEnt.curstate.number = 0;
+	g_KickViewEnt.curstate.modelindex = ( s_iKickModIdx > 0 ) ? s_iKickModIdx : 0;
+	g_KickViewEnt.curstate.skin = 0;
+	g_KickViewEnt.curstate.body = 0;
+	g_KickViewEnt.curstate.scale = 1.0f;
+	g_KickViewEnt.curstate.msg_time = flNow;
+	g_KickViewEnt.curstate.movetype = MOVETYPE_NONE;
+	g_KickViewEnt.curstate.solid = SOLID_NOT;
+	g_KickViewEnt.curstate.effects = EF_NOSHADOW;
+	g_KickViewEnt.curstate.rendermode = kRenderNormal;
+	g_KickViewEnt.curstate.renderamt = 255;
+	g_KickViewEnt.curstate.renderfx = kRenderFxNone;
+	g_KickViewEnt.curstate.controller[0] = 127;
+	g_KickViewEnt.curstate.controller[1] = 127;
+	g_KickViewEnt.curstate.controller[2] = 127;
+	g_KickViewEnt.curstate.controller[3] = 127;
+	g_KickViewEnt.latched.prevcontroller[0] = 127;
+	g_KickViewEnt.latched.prevcontroller[1] = 127;
+	g_KickViewEnt.latched.prevcontroller[2] = 127;
+	g_KickViewEnt.latched.prevcontroller[3] = 127;
+
+	VectorCopy( vecCamOrg, g_KickViewEnt.origin );
+	VectorCopy( vecCamOrg, g_KickViewEnt.curstate.origin );
+	VectorCopy( vecCamOrg, g_KickViewEnt.prevstate.origin );
+	VectorCopy( vecCamOrg, g_KickViewEnt.latched.prevorigin );
+
+	// Pitch invertido para coincidir con el sistema de viewmodels de GoldSrc/Xash3D
+	vec3_t vecEntAng;
+	vecEntAng[0] = -vecCamAng[0];
+	vecEntAng[1] =  vecCamAng[1];
+	vecEntAng[2] =  vecCamAng[2];
+	VectorCopy( vecEntAng, g_KickViewEnt.angles );
+	VectorCopy( vecEntAng, g_KickViewEnt.curstate.angles );
+	VectorCopy( vecEntAng, g_KickViewEnt.prevstate.angles );
+	VectorCopy( vecEntAng, g_KickViewEnt.latched.prevangles );
+
+	g_KickViewEnt.curstate.sequence = iWantSeq;
+	g_KickViewEnt.curstate.gaitsequence = 0;
+	g_KickViewEnt.curstate.framerate = 0.0f;
+	g_KickViewEnt.curstate.frame = flPhase * 255.0f;
+	g_KickViewEnt.curstate.animtime = flNow;
+	g_KickViewEnt.latched.prevanimtime = flNow;
+	g_KickViewEnt.latched.prevsequence = iWantSeq;
+	g_KickViewEnt.latched.prevframe = ( pDesc && pDesc->numframes > 1 ) ? flPhase * (float)( pDesc->numframes - 1 ) : 0.0f;
+	g_KickViewEnt.latched.sequencetime = 0.0f;
+
+	// ET_NORMAL se dibuja antes de limpiar el Z-buffer para el viewmodel:
+	// el arma v_ SIEMPRE queda por encima de v_kick.mdl
+	gEngfuncs.CL_CreateVisibleEntity( ET_NORMAL, &g_KickViewEnt );
+}
+
 extern "C"
 {
 	int DLLEXPORT HUD_AddEntity( int type, struct cl_entity_s *ent, const char *modelname );
@@ -1313,8 +1427,10 @@ void DLLEXPORT HUD_CreateEntities( void )
 #if BEAM_TEST
 	Beams();
 #endif
+	Legs_UpdateKickTimer( gEngfuncs.GetClientTime() );
 	UpdateFirstPersonBody();
 	UpdateFirstPersonShadow();
+	UpdateFirstPersonKick();
 
 	// Add in any game specific objects
 	Game_AddObjects();
