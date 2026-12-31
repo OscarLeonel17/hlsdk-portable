@@ -639,6 +639,7 @@ static void Player_ResetSilencer( CBasePlayer *pPlayer )
 	g_iSilencerState[slot] = 0;
 	g_flSilencerStepTime[slot] = 0.0f;
 	CLIENT_COMMAND( pPlayer->edict(), "_glock_silencer 0\n" );
+	CLIENT_COMMAND( pPlayer->edict(), "_glock_silencer_busy 0\n" );
 }
 
 static void Player_SendRawWeaponAnim( CBasePlayer *pPlayer, int iAnim, int iBody )
@@ -650,6 +651,14 @@ static void Player_SendRawWeaponAnim( CBasePlayer *pPlayer, int iAnim, int iBody
 		WRITE_BYTE( iAnim );
 		WRITE_BYTE( iBody );
 	MESSAGE_END();
+}
+
+BOOL Player_IsSilencerBusy( CBasePlayer *pPlayer )
+{
+	if( !pPlayer )
+		return FALSE;
+	int slot = PendingSwitchSlot( pPlayer );
+	return ( g_iSilencerState[slot] != 0 ) ? TRUE : FALSE;
 }
 
 void Player_ToggleSilencer( CBasePlayer *pPlayer )
@@ -670,20 +679,27 @@ void Player_ToggleSilencer( CBasePlayer *pPlayer )
 
 	if( pGlock->pev->body == 0 )
 	{
-		// Poner silenciador: mostrar submodel 2 (body=1) + reproducir add_silencer (seq 9, 61f @ 18fps)
+		// Poner silenciador: mostrar submodel 2 (body=1), reproducir add_silencer + pl_addsilencer.wav
+		// y bloquear disparo/recarga hasta que termine la animacion completa
+		float flDur = Player_GetModelSeqDuration( "models/v_9mmhandgun.mdl", 9, 61.0f / 18.0f );
+		if( flDur < 1.0f )
+			flDur = 61.0f / 18.0f;
 		pGlock->pev->body = 1;
 		CLIENT_COMMAND( pPlayer->edict(), "_glock_silencer 1\n" );
+		CLIENT_COMMAND( pPlayer->edict(), UTIL_VarArgs( "_glock_silencer_busy %.2f\n", flDur + 0.05f ) );
 		Player_SendRawWeaponAnim( pPlayer, 9, 1 );
+		EMIT_SOUND( ENT( pPlayer->pev ), CHAN_WEAPON, "weapons/pl_addsilencer.wav", 1.0f, ATTN_NORM );
 		g_iSilencerState[slot] = 1;
-		g_flSilencerStepTime[slot] = gpGlobals->time + 3.40f;
-		pPlayer->m_flNextAttack = UTIL_WeaponTimeBase() + 3.40f;
-		pGlock->m_flNextPrimaryAttack = UTIL_WeaponTimeBase() + 3.40f;
-		pGlock->m_flNextSecondaryAttack = UTIL_WeaponTimeBase() + 3.40f;
-		pGlock->m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 3.50f;
+		g_flSilencerStepTime[slot] = gpGlobals->time + flDur;
+		pPlayer->m_flNextAttack = UTIL_WeaponTimeBase() + flDur + 0.05f;
+		pGlock->m_flNextPrimaryAttack = UTIL_WeaponTimeBase() + flDur + 0.05f;
+		pGlock->m_flNextSecondaryAttack = UTIL_WeaponTimeBase() + flDur + 0.05f;
+		pGlock->m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + flDur + 0.15f;
 	}
 	else
 	{
 		// Quitar silenciador: primero holster (seq 8) con silenciador puesto, tras 1.0s draw (seq 7) sin silenciador
+		CLIENT_COMMAND( pPlayer->edict(), "_glock_silencer_busy 1.55\n" );
 		Player_SendRawWeaponAnim( pPlayer, 8, 1 );
 		g_iSilencerState[slot] = 2;
 		g_flSilencerStepTime[slot] = gpGlobals->time + 1.0f;
@@ -1261,6 +1277,13 @@ void Player_DoKick( CBasePlayer *pPlayer )
 
 	BOOL bDidHit = ( bCountered || bHitSomething ) ? TRUE : FALSE;
 	g_flKickCooldownEnd[slot] = flNow + ( bDidHit ? KICK_COOLDOWN_HIT : KICK_COOLDOWN_MISS );
+	// Bloquear disparo menos de 1s mientras baja el arma al patear (sin cortar si esta poniendo silenciador)
+	if( g_iSilencerState[slot] == 0 )
+	{
+		float flKickFireLock = bDidHit ? 0.70f : 0.50f;
+		if( pPlayer->m_flNextAttack < UTIL_WeaponTimeBase() + flKickFireLock )
+			pPlayer->m_flNextAttack = UTIL_WeaponTimeBase() + flKickFireLock;
+	}
 	CLIENT_COMMAND( pPlayer->edict(), bDidHit ? "_legs_kick 2\n" : "_legs_kick 1\n" );
 }
 
@@ -4849,6 +4872,7 @@ void CBasePlayer::Precache( void )
 	PRECACHE_SOUND( "player/gordon/kickcounter.wav" );
 	PRECACHE_SOUND( "player/gordon/doublejump.wav" );
 	PRECACHE_MODEL( "models/v_kick.mdl" );
+	PRECACHE_SOUND( "weapons/pl_addsilencer.wav" );
 
 	m_iTrain |= TRAIN_NEW;
 

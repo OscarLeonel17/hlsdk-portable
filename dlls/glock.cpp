@@ -22,8 +22,15 @@
 #include "player.h"
 #ifndef CLIENT_DLL
 #include "skill.h"
+#include "studio.h"
+extern BOOL Player_IsSprinting( CBasePlayer *pPlayer );
+extern BOOL Player_IsSilencerBusy( CBasePlayer *pPlayer );
 #else
 extern "C" int CL_IsGlockSilenced( void );
+extern "C" int CL_IsGlockSilencerBusy( void );
+extern "C" int CL_IsSuperSprinting( void );
+extern "C" int CL_FindViewModelSequence( const char *pszName );
+extern "C" float CL_GetViewModelSeqDuration( int iSeq, float flFallback );
 #endif
 
 enum glock_e
@@ -37,8 +44,153 @@ enum glock_e
 	GLOCK_RELOAD_NOT_EMPTY,
 	GLOCK_DRAW,
 	GLOCK_HOLSTER,
-	GLOCK_ADD_SILENCER
+	GLOCK_ADD_SILENCER,
+	GLOCK_RUN1,
+	GLOCK_RUNSTART,
+	GLOCK_RUNEND
 };
+
+#ifndef CLIENT_DLL
+static int   g_iGlockRunState[33];
+static float g_flGlockRunTime[33];
+static float g_flGlockDrawEnd[33];
+
+static int GlockSlot( CBasePlayer *pPlayer )
+{
+	if( !pPlayer )
+		return 0;
+	int i = pPlayer->entindex();
+	if( i < 0 || i > 32 )
+		return 0;
+	return i;
+}
+
+static bool g_bGlockMdlLoaded = false;
+static float g_flGlockSeqDur[32];
+static int g_iGlockSeqRun1 = GLOCK_RUN1;
+static int g_iGlockSeqRunStart = GLOCK_RUNSTART;
+static int g_iGlockSeqRunEnd = GLOCK_RUNEND;
+static int g_iGlockSeqHolster = GLOCK_HOLSTER;
+static int g_iGlockSeqDraw = GLOCK_DRAW;
+
+static void GlockEnsureModelInfo( void )
+{
+	if( g_bGlockMdlLoaded )
+		return;
+	g_bGlockMdlLoaded = true;
+	for( int i = 0; i < 32; i++ )
+		g_flGlockSeqDur[i] = 0.0f;
+
+	int iLen = 0;
+	byte *pFile = LOAD_FILE_FOR_ME( "models/v_9mmhandgun.mdl", &iLen );
+	if( !pFile )
+		return;
+
+	if( iLen >= (int)sizeof( studiohdr_t ) )
+	{
+		studiohdr_t *phdr = (studiohdr_t *)pFile;
+		if( memcmp( pFile, "IDST", 4 ) == 0 && phdr->numseq > 0 && phdr->seqindex > 0 &&
+		    phdr->seqindex + phdr->numseq * (int)sizeof( mstudioseqdesc_t ) <= iLen )
+		{
+			mstudioseqdesc_t *pseq = (mstudioseqdesc_t *)( pFile + phdr->seqindex );
+			int count = ( phdr->numseq < 32 ) ? phdr->numseq : 32;
+			for( int i = 0; i < count; i++ )
+			{
+				if( pseq[i].fps > 0.0f && pseq[i].numframes > 0 )
+					g_flGlockSeqDur[i] = (float)pseq[i].numframes / pseq[i].fps;
+
+				if( !stricmp( pseq[i].label, "run1" ) )
+					g_iGlockSeqRun1 = i;
+				else if( !stricmp( pseq[i].label, "runstart" ) )
+					g_iGlockSeqRunStart = i;
+				else if( !stricmp( pseq[i].label, "runend" ) )
+					g_iGlockSeqRunEnd = i;
+				else if( !stricmp( pseq[i].label, "holster" ) )
+					g_iGlockSeqHolster = i;
+				else if( !stricmp( pseq[i].label, "draw" ) )
+					g_iGlockSeqDraw = i;
+			}
+		}
+	}
+	FREE_FILE( pFile );
+}
+
+static float GlockSeqDuration( int iSeq, float flFallback )
+{
+	GlockEnsureModelInfo();
+	if( iSeq >= 0 && iSeq < 32 && g_flGlockSeqDur[iSeq] > 0.05f )
+		return g_flGlockSeqDur[iSeq];
+	return flFallback;
+}
+
+static int GlockGetSeq( const char *szName, int iFallback )
+{
+	GlockEnsureModelInfo();
+	if( !stricmp( szName, "run1" ) ) return g_iGlockSeqRun1;
+	if( !stricmp( szName, "runstart" ) ) return g_iGlockSeqRunStart;
+	if( !stricmp( szName, "runend" ) ) return g_iGlockSeqRunEnd;
+	if( !stricmp( szName, "holster" ) ) return g_iGlockSeqHolster;
+	if( !stricmp( szName, "draw" ) ) return g_iGlockSeqDraw;
+	return iFallback;
+}
+
+static inline bool GlockIsSprinting( CBasePlayer *pPlayer )
+{
+	return Player_IsSprinting( pPlayer ) != FALSE;
+}
+
+static inline bool GlockIsSilencerBusy( CBasePlayer *pPlayer )
+{
+	return Player_IsSilencerBusy( pPlayer ) != FALSE;
+}
+
+static inline void GlockResetRun( CBasePlayer *pPlayer )
+{
+	int s = GlockSlot( pPlayer );
+	g_iGlockRunState[s] = 0;
+	g_flGlockRunTime[s] = 0.0f;
+}
+#else
+static int   s_iClGlockRunState = 0;
+static float s_flClGlockRunTime = 0.0f;
+static float s_flClGlockDrawEnd = 0.0f;
+
+static float GlockSeqDuration( int iSeq, float flFallback )
+{
+	return CL_GetViewModelSeqDuration( iSeq, flFallback );
+}
+
+static int GlockGetSeq( const char *szName, int iFallback )
+{
+	int s = CL_FindViewModelSequence( szName );
+	return ( s >= 0 ) ? s : iFallback;
+}
+
+static inline bool GlockIsSprinting( CBasePlayer *pPlayer )
+{
+	return CL_IsSuperSprinting() != 0;
+}
+
+static inline bool GlockIsSilencerBusy( CBasePlayer *pPlayer )
+{
+	return CL_IsGlockSilencerBusy() != 0;
+}
+
+static inline void GlockResetRun( CBasePlayer *pPlayer )
+{
+	s_iClGlockRunState = 0;
+	s_flClGlockRunTime = 0.0f;
+}
+#endif
+
+static inline BOOL GlockIsSilenced( CBasePlayerWeapon *pWeap )
+{
+#ifdef CLIENT_DLL
+	return CL_IsGlockSilenced() ? TRUE : FALSE;
+#else
+	return ( pWeap && pWeap->pev->body == 1 ) ? TRUE : FALSE;
+#endif
+}
 
 LINK_ENTITY_TO_CLASS( weapon_glock, CGlock )
 LINK_ENTITY_TO_CLASS( weapon_9mmhandgun, CGlock )
@@ -69,6 +221,7 @@ void CGlock::Precache( void )
 	PRECACHE_SOUND( "weapons/pl_gun1.wav" );//silenced handgun
 	PRECACHE_SOUND( "weapons/pl_gun2.wav" );//silenced handgun
 	PRECACHE_SOUND( "weapons/pl_gun3.wav" );//handgun
+	PRECACHE_SOUND( "weapons/pl_addsilencer.wav" );//attach silencer
 
 	m_usFireGlock1 = PRECACHE_EVENT( 1, "events/glock1.sc" );
 	m_usFireGlock2 = PRECACHE_EVENT( 1, "events/glock2.sc" );
@@ -105,11 +258,35 @@ int CGlock::AddToPlayer( CBasePlayer *pPlayer )
 
 BOOL CGlock::Deploy()
 {
+	GlockResetRun( m_pPlayer );
+	int iDraw = GlockGetSeq( "draw", GLOCK_DRAW );
+	float flDrawDur = GlockSeqDuration( iDraw, 0.50f );
 #ifndef CLIENT_DLL
+	int s = GlockSlot( m_pPlayer );
+	g_flGlockDrawEnd[s] = gpGlobals->time + flDrawDur;
 	if( m_pPlayer )
 		CLIENT_COMMAND( m_pPlayer->edict(), ( pev->body == 1 ) ? "_glock_silencer 1\n" : "_glock_silencer 0\n" );
+#else
+	s_flClGlockDrawEnd = gpGlobals->time + flDrawDur;
 #endif
-	return DefaultDeploy( "models/v_9mmhandgun.mdl", "models/p_9mmhandgun.mdl", GLOCK_DRAW, "onehanded", /*UseDecrement() ? 1 : 0*/ 0, pev->body );
+	BOOL bRes = DefaultDeploy( "models/v_9mmhandgun.mdl", "models/p_9mmhandgun.mdl", iDraw, "onehanded", /*UseDecrement() ? 1 : 0*/ 0, pev->body );
+	m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + flDrawDur + 0.1f;
+	return bRes;
+}
+
+void CGlock::Holster( int skiplocal /* = 0 */ )
+{
+	GlockResetRun( m_pPlayer );
+#ifndef CLIENT_DLL
+	int s = GlockSlot( m_pPlayer );
+	g_flGlockDrawEnd[s] = 0.0f;
+#else
+	s_flClGlockDrawEnd = 0.0f;
+#endif
+	int iHolster = GlockGetSeq( "holster", GLOCK_HOLSTER );
+	float flHolsterDur = GlockSeqDuration( iHolster, 0.50f );
+	m_pPlayer->m_flNextAttack = UTIL_WeaponTimeBase() + flHolsterDur;
+	SendWeaponAnim( iHolster, skiplocal, pev->body );
 }
 
 void CGlock::SecondaryAttack( void )
@@ -124,6 +301,9 @@ void CGlock::PrimaryAttack( void )
 
 void CGlock::GlockFire( float flSpread, float flCycleTime, BOOL fUseAutoAim )
 {
+	if( GlockIsSilencerBusy( m_pPlayer ) )
+		return;
+
 	if( m_iClip <= 0 )
 	{
 		if( m_fFireOnEmpty )
@@ -135,13 +315,10 @@ void CGlock::GlockFire( float flSpread, float flCycleTime, BOOL fUseAutoAim )
 		return;
 	}
 
+	GlockResetRun( m_pPlayer );
 	m_iClip--;
 
-#ifdef CLIENT_DLL
-	BOOL bSilenced = CL_IsGlockSilenced() ? TRUE : FALSE;
-#else
-	BOOL bSilenced = ( pev->body == 1 ) ? TRUE : FALSE;
-#endif
+	BOOL bSilenced = GlockIsSilenced( this );
 
 	if( !bSilenced )
 		m_pPlayer->pev->effects = (int)( m_pPlayer->pev->effects ) | EF_MUZZLEFLASH;
@@ -198,24 +375,30 @@ void CGlock::GlockFire( float flSpread, float flCycleTime, BOOL fUseAutoAim )
 		// HEV suit - indicate out of ammo condition
 		m_pPlayer->SetSuitUpdate( "!HEV_AMO0", FALSE, 0 );
 
-	m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + UTIL_SharedRandomFloat( m_pPlayer->random_seed, 10, 15 );
+	m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 0.35f;
 }
 
 void CGlock::Reload( void )
 {
+	if( GlockIsSilencerBusy( m_pPlayer ) )
+		return;
+
 	if( m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType] <= 0 || m_iClip == GLOCK_MAX_CLIP )
 		return;
 
+	GlockResetRun( m_pPlayer );
+
 	int iResult;
+	int iBody = GlockIsSilenced( this ) ? 1 : 0;
 
 	if( m_iClip == 0 )
-		iResult = DefaultReload( GLOCK_MAX_CLIP, GLOCK_RELOAD, 1.5f, pev->body );
+		iResult = DefaultReload( GLOCK_MAX_CLIP, GLOCK_RELOAD, 1.5f, iBody );
 	else
-		iResult = DefaultReload( GLOCK_MAX_CLIP, GLOCK_RELOAD_NOT_EMPTY, 1.5f, pev->body );
+		iResult = DefaultReload( GLOCK_MAX_CLIP, GLOCK_RELOAD_NOT_EMPTY, 1.5f, iBody );
 
 	if( iResult )
 	{
-		m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + UTIL_SharedRandomFloat( m_pPlayer->random_seed, 10, 15 );
+		m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 1.55f;
 	}
 }
 
@@ -224,6 +407,89 @@ void CGlock::WeaponIdle( void )
 	ResetEmptySound();
 
 	m_pPlayer->GetAutoaimVector( AUTOAIM_10DEGREES );
+
+	// No cortar animacion de poner/quitar silenciador
+	if( GlockIsSilencerBusy( m_pPlayer ) )
+		return;
+
+	int iBody = GlockIsSilenced( this ) ? 1 : 0;
+
+#ifndef CLIENT_DLL
+	int s = GlockSlot( m_pPlayer );
+	int &iRunState = g_iGlockRunState[s];
+	float &flRunTime = g_flGlockRunTime[s];
+	float flDrawEnd = g_flGlockDrawEnd[s];
+#else
+	int &iRunState = s_iClGlockRunState;
+	float &flRunTime = s_flClGlockRunTime;
+	float flDrawEnd = s_flClGlockDrawEnd;
+#endif
+
+	// No interrumpir el draw mientras se reproduce
+	if( gpGlobals->time < flDrawEnd )
+		return;
+
+	// Animaciones de +supercorrer (runstart -> run1 -> runend) igual que crowbar.cpp
+	int iRun1 = GlockGetSeq( "run1", GLOCK_RUN1 );
+	int iRunStart = GlockGetSeq( "runstart", GLOCK_RUNSTART );
+	int iRunEnd = GlockGetSeq( "runend", GLOCK_RUNEND );
+	bool bRunningNow = ( GlockIsSprinting( m_pPlayer ) && m_pPlayer->pev->velocity.Length2D() > 180.0f );
+
+	if( bRunningNow && iRun1 >= 0 )
+	{
+		if( iRunState == 0 || iRunState == 3 )
+		{
+			if( iRunStart >= 0 )
+			{
+				SendWeaponAnim( iRunStart, 1, iBody );
+				iRunState = 1;
+				flRunTime = gpGlobals->time + GlockSeqDuration( iRunStart, 0.35f );
+			}
+			else
+			{
+				SendWeaponAnim( iRun1, 1, iBody );
+				iRunState = 2;
+				flRunTime = gpGlobals->time + GlockSeqDuration( iRun1, 0.40f );
+			}
+			m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 10.0f;
+		}
+		else if( iRunState == 1 && gpGlobals->time >= flRunTime )
+		{
+			SendWeaponAnim( iRun1, 1, iBody );
+			iRunState = 2;
+			flRunTime = gpGlobals->time + GlockSeqDuration( iRun1, 0.40f );
+			m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 10.0f;
+		}
+		return;
+	}
+	else
+	{
+		if( iRunState == 1 || iRunState == 2 )
+		{
+			if( iRunEnd >= 0 )
+			{
+				SendWeaponAnim( iRunEnd, 1, iBody );
+				iRunState = 3;
+				flRunTime = gpGlobals->time + GlockSeqDuration( iRunEnd, 0.35f );
+				m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 10.0f;
+				return;
+			}
+			iRunState = 0;
+			SendWeaponAnim( GLOCK_IDLE1, 1, iBody );
+			m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 60.0f / 16.0f;
+			return;
+		}
+		else if( iRunState == 3 )
+		{
+			if( gpGlobals->time >= flRunTime )
+			{
+				iRunState = 0;
+				SendWeaponAnim( GLOCK_IDLE1, 1, iBody );
+				m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 60.0f / 16.0f;
+			}
+			return;
+		}
+	}
 
 	if( m_flTimeWeaponIdle > UTIL_WeaponTimeBase() )
 		return;
@@ -249,7 +515,7 @@ void CGlock::WeaponIdle( void )
 			iAnim = GLOCK_IDLE2;
 			m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 40.0f / 16.0f;
 		}
-		SendWeaponAnim( iAnim, 1, pev->body );
+		SendWeaponAnim( iAnim, 1, iBody );
 	}
 }
 
