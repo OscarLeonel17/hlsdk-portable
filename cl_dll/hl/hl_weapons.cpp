@@ -35,6 +35,8 @@
 extern globalvars_t *gpGlobals;
 extern int g_iUser1;
 extern "C" int CL_IsCustomViewAnimActive( void );
+extern "C" int CL_IsGlockSilenced( void );
+extern "C" int CL_IsGlockSilencerBusy( void );
 
 // Pool of client side entities/entvars_t
 static entvars_t ev[MAX_WEAPONS];
@@ -203,6 +205,7 @@ BOOL CBasePlayerWeapon::CanDeploy( void )
 /*
 =====================
 CBasePlayerWeapon::DefaultDeploy
+
 =====================
 */
 BOOL CBasePlayerWeapon::DefaultDeploy( const char *szViewModel, const char *szWeaponModel, int iAnim, const char *szAnimExt, int skiplocal, int body )
@@ -223,6 +226,7 @@ BOOL CBasePlayerWeapon::DefaultDeploy( const char *szViewModel, const char *szWe
 /*
 =====================
 CBasePlayerWeapon::PlayEmptySound
+
 =====================
 */
 BOOL CBasePlayerWeapon::PlayEmptySound( void )
@@ -239,6 +243,7 @@ BOOL CBasePlayerWeapon::PlayEmptySound( void )
 /*
 =====================
 CBasePlayerWeapon::ResetEmptySound
+
 =====================
 */
 void CBasePlayerWeapon::ResetEmptySound( void )
@@ -304,9 +309,8 @@ Vector CBaseEntity::FireBulletsPlayer ( ULONG cShots, Vector vecSrc, Vector vecD
 			y = UTIL_SharedRandomFloat( shared_rand + ( 2 + iShot ), -0.5f, 0.5f ) + UTIL_SharedRandomFloat( shared_rand + ( 3 + iShot ), -0.5f, 0.5f );
 			// z = x * x + y * y;
 		}
-				
+					
 	}
-
 	return Vector( x * vecSpread.x, y * vecSpread.y, 0.0f );
 }
 
@@ -419,6 +423,7 @@ void CBasePlayer::SelectItem( const char *pstr )
 /*
 =====================
 CBasePlayer::SelectLastItem
+
 =====================
 */
 void CBasePlayer::SelectLastItem( void )
@@ -445,6 +450,7 @@ void CBasePlayer::SelectLastItem( void )
 /*
 =====================
 CBasePlayer::Killed
+
 =====================
 */
 void CBasePlayer::Killed( entvars_t *pevAttacker, int iGib )
@@ -459,6 +465,7 @@ void CBasePlayer::Killed( entvars_t *pevAttacker, int iGib )
 /*
 =====================
 CBasePlayer::Spawn
+
 =====================
 */
 void CBasePlayer::Spawn( void )
@@ -536,7 +543,6 @@ void UTIL_ParticleBoxes( void )
 		{
 			mins = pe->origin + pe->mins;
 			maxs = pe->origin + pe->maxs;
-
 			gEngfuncs.pEfxAPI->R_ParticleBox( (float *)&mins, (float *)&maxs, 0, 0, 255, 2.0 );
 		}
 	}
@@ -781,7 +787,6 @@ void HUD_WeaponsPostThink( local_state_s *from, local_state_s *to, usercmd_t *cm
 
 		pCurrent->m_iSecondaryAmmoType = (int)from->client.vuser3[2];
 		pCurrent->m_iPrimaryAmmoType = (int)from->client.vuser4[0];
-
 		player.m_rgAmmo[pCurrent->m_iPrimaryAmmoType] = (int)from->client.vuser4[1];
 		player.m_rgAmmo[pCurrent->m_iSecondaryAmmoType] = (int)from->client.vuser4[2];
 	}
@@ -798,8 +803,8 @@ void HUD_WeaponsPostThink( local_state_s *from, local_state_s *to, usercmd_t *cm
 	// These buttons have changed this frame
 	// Debounced button codes for pressed/released
 	// The changed ones still down are "pressed"
-	player.m_afButtonPressed =  buttonsChanged & cmd->buttons;
-		// The ones not down are "released"
+	player.m_afButtonPressed =  buttonsChanged & cmd->buttons;	
+	// The ones not down are "released"
 	player.m_afButtonReleased = buttonsChanged & ( ~cmd->buttons );
 
 	// Set player variables that weapons code might check/alter
@@ -820,6 +825,7 @@ void HUD_WeaponsPostThink( local_state_s *from, local_state_s *to, usercmd_t *cm
 	player.ammo_9mm = (int)from->client.vuser1[0];
 	player.ammo_357 = (int)from->client.vuser1[1];
 	player.ammo_argrens = (int)from->client.vuser1[2];
+
 	player.ammo_bolts = (int)from->client.ammo_nails; //is an int anyways...
 	player.ammo_buckshot = (int)from->client.ammo_shells; 
 	player.ammo_uranium = (int)from->client.ammo_cells;
@@ -910,13 +916,15 @@ void HUD_WeaponsPostThink( local_state_s *from, local_state_s *to, usercmd_t *cm
 
 	// Make sure that weapon animation matches what the game .dll is telling us
 	//  over the wire ( fixes some animation glitches )
-	if( g_runfuncs && !CL_IsCustomViewAnimActive() && ( HUD_GetWeaponAnim() != to->client.weaponanim ) )
+	if( g_runfuncs && !CL_IsCustomViewAnimActive() && !CL_IsGlockSilencerBusy() && ( HUD_GetWeaponAnim() != to->client.weaponanim ) )
 	{
 		int body = 0;
 
 		//Show laser sight/scope combo
 		if( pWeapon == &g_Python && bIsMultiplayer() )
-			 body = 1;
+			body = 1;
+		else if( pWeapon == &g_Glock && CL_IsGlockSilenced() )
+			body = 1;
 
 		// Force a fixed anim down to viewmodel
 		HUD_SendWeaponAnim( to->client.weaponanim, body, 1 );
@@ -1000,11 +1008,13 @@ void HUD_WeaponsPostThink( local_state_s *from, local_state_s *to, usercmd_t *cm
 	{
 		to->client.m_flNextAttack = -0.001f;
 	}
+
 	to->client.fuser2 -= cmd->msec / 1000.0f;
 	if( to->client.fuser2 < -0.001f )
 	{
 		to->client.fuser2 = -0.001f;
 	}
+
 	to->client.fuser3 -= cmd->msec / 1000.0f;
 	if( to->client.fuser3 < -0.001f )
 	{
@@ -1032,7 +1042,6 @@ be ignored
 void _DLLEXPORT HUD_PostRunCmd( struct local_state_s *from, struct local_state_s *to, struct usercmd_s *cmd, int runfuncs, double time, unsigned int random_seed )
 {
 	g_runfuncs = runfuncs;
-
 #if CLIENT_WEAPONS
 	if( cl_lw && cl_lw->value )
 	{
