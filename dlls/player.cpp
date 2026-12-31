@@ -597,11 +597,11 @@ void Player_OnCheckpointRespawn( CBasePlayer *pPlayer )
 // ==========================================
 // PATADA (1P/3P + HEV + COUNTER) + ANIMACIONES 3P
 // ==========================================
-#define KICK_COOLDOWN         1.0f
+#define KICK_COOLDOWN_MISS    1.0f
+#define KICK_COOLDOWN_HIT     1.5f
 #define KICK_DMG_NORMAL       100.0f
 #define KICK_DMG_BATTERY      250.0f
 #define KICK_BATTERY_COST     10.0f
-#define KICK_UP_BLOCK_PITCH   -35.0f   // < -35 = mirando bien arriba (GoldSrc)
 #define KICK_DOWN_PITCH        38.0f   // >  38 = mirando bien abajo (kickdown)
 
 enum
@@ -628,6 +628,117 @@ static BOOL  g_bTPLeftGround[33];
 
 static float Player_GetModelSeqDuration( const char *szModel, int iSeq, float flFallback );
 
+static int   g_iSilencerState[33];     // 0 = idle, 1 = poniendo silenciador, 2 = quitando (holster -> 1s -> draw)
+static float g_flSilencerStepTime[33];
+
+static void Player_ResetSilencer( CBasePlayer *pPlayer )
+{
+	if( !pPlayer )
+		return;
+	int slot = PendingSwitchSlot( pPlayer );
+	g_iSilencerState[slot] = 0;
+	g_flSilencerStepTime[slot] = 0.0f;
+	CLIENT_COMMAND( pPlayer->edict(), "_glock_silencer 0\n" );
+}
+
+static void Player_SendRawWeaponAnim( CBasePlayer *pPlayer, int iAnim, int iBody )
+{
+	if( !pPlayer )
+		return;
+	pPlayer->pev->weaponanim = iAnim;
+	MESSAGE_BEGIN( MSG_ONE, SVC_WEAPONANIM, NULL, pPlayer->pev );
+		WRITE_BYTE( iAnim );
+		WRITE_BYTE( iBody );
+	MESSAGE_END();
+}
+
+void Player_ToggleSilencer( CBasePlayer *pPlayer )
+{
+	if( !pPlayer || !pPlayer->IsAlive() || pPlayer->pev->deadflag != DEAD_NO )
+		return;
+
+	int slot = PendingSwitchSlot( pPlayer );
+	if( g_bContraActive[slot] || g_pPendingSwitchItem[slot] || g_iSilencerState[slot] != 0 )
+		return;
+
+	if( !pPlayer->m_pActiveItem || pPlayer->m_pActiveItem->m_iId != WEAPON_GLOCK )
+		return;
+
+	CBasePlayerWeapon *pGlock = (CBasePlayerWeapon *)pPlayer->m_pActiveItem;
+	if( pGlock->m_fInReload )
+		return;
+
+	if( pGlock->pev->body == 0 )
+	{
+		// Poner silenciador: mostrar submodel 2 (body=1) + reproducir add_silencer (seq 9, 61f @ 18fps)
+		pGlock->pev->body = 1;
+		CLIENT_COMMAND( pPlayer->edict(), "_glock_silencer 1\n" );
+		Player_SendRawWeaponAnim( pPlayer, 9, 1 );
+		g_iSilencerState[slot] = 1;
+		g_flSilencerStepTime[slot] = gpGlobals->time + 3.40f;
+		pPlayer->m_flNextAttack = UTIL_WeaponTimeBase() + 3.40f;
+		pGlock->m_flNextPrimaryAttack = UTIL_WeaponTimeBase() + 3.40f;
+		pGlock->m_flNextSecondaryAttack = UTIL_WeaponTimeBase() + 3.40f;
+		pGlock->m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 3.50f;
+	}
+	else
+	{
+		// Quitar silenciador: primero holster (seq 8) con silenciador puesto, tras 1.0s draw (seq 7) sin silenciador
+		Player_SendRawWeaponAnim( pPlayer, 8, 1 );
+		g_iSilencerState[slot] = 2;
+		g_flSilencerStepTime[slot] = gpGlobals->time + 1.0f;
+		pPlayer->m_flNextAttack = UTIL_WeaponTimeBase() + 1.60f;
+		pGlock->m_flNextPrimaryAttack = UTIL_WeaponTimeBase() + 1.60f;
+		pGlock->m_flNextSecondaryAttack = UTIL_WeaponTimeBase() + 1.60f;
+		pGlock->m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 1.80f;
+	}
+}
+
+static void Player_UpdateSilencer( CBasePlayer *pPlayer )
+{
+	if( !pPlayer )
+		return;
+
+	int slot = PendingSwitchSlot( pPlayer );
+	if( g_iSilencerState[slot] == 0 )
+		return;
+
+	if( !pPlayer->IsAlive() || pPlayer->pev->deadflag != DEAD_NO ||
+	    !pPlayer->m_pActiveItem || pPlayer->m_pActiveItem->m_iId != WEAPON_GLOCK ||
+	    g_pPendingSwitchItem[slot] )
+	{
+		g_iSilencerState[slot] = 0;
+		g_flSilencerStepTime[slot] = 0.0f;
+		return;
+	}
+
+	if( gpGlobals->time < g_flSilencerStepTime[slot] )
+		return;
+
+	CBasePlayerWeapon *pGlock = (CBasePlayerWeapon *)pPlayer->m_pActiveItem;
+	if( g_iSilencerState[slot] == 1 )
+	{
+		// Termina add_silencer
+		g_iSilencerState[slot] = 0;
+		g_flSilencerStepTime[slot] = 0.0f;
+		pGlock->pev->body = 1;
+		CLIENT_COMMAND( pPlayer->edict(), "_glock_silencer 1\n" );
+	}
+	else if( g_iSilencerState[slot] == 2 )
+	{
+		// Ya paso 1.0s del holster -> draw sin silenciador (body=0)
+		g_iSilencerState[slot] = 0;
+		g_flSilencerStepTime[slot] = 0.0f;
+		pGlock->pev->body = 0;
+		CLIENT_COMMAND( pPlayer->edict(), "_glock_silencer 0\n" );
+		Player_SendRawWeaponAnim( pPlayer, 7, 0 );
+		pPlayer->m_flNextAttack = UTIL_WeaponTimeBase() + 0.55f;
+		pGlock->m_flNextPrimaryAttack = UTIL_WeaponTimeBase() + 0.55f;
+		pGlock->m_flNextSecondaryAttack = UTIL_WeaponTimeBase() + 0.55f;
+		pGlock->m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 0.80f;
+	}
+}
+
 static void Player_ResetKickAndTP( CBasePlayer *pPlayer )
 {
 	if( !pPlayer )
@@ -640,6 +751,7 @@ static void Player_ResetKickAndTP( CBasePlayer *pPlayer )
 	g_flTPJumpGraceUntil[slot] = 0.0f;
 	g_bTPLeftGround[slot] = FALSE;
 	CLIENT_COMMAND( pPlayer->edict(), "_legs_kick 0\n" );
+	Player_ResetSilencer( pPlayer );
 }
 
 static void Player_StartTPSeq( CBasePlayer *pPlayer, int iState, const char *szSeq, int iFallbackSeq, float flDuration, BOOL bNoAutoEnd )
@@ -904,18 +1016,8 @@ void Player_DoKick( CBasePlayer *pPlayer )
 		return;
 	}
 
-	// Pitch en GoldSrc: negativo = arriba, positivo = abajo
+	// Pitch en GoldSrc: negativo = arriba, positivo = abajo (permitido patear arriba y abajo)
 	float flPitch = pPlayer->pev->v_angle.x;
-	if( flPitch < KICK_UP_BLOCK_PITCH )
-	{
-		if( flNow >= g_flKickMsgCooldown[slot] )
-		{
-			Player_ShowContraHud( pPlayer, "No puedes patear hacia arriba", 1.2f, 255, 160, 40 );
-			g_flKickMsgCooldown[slot] = flNow + 0.6f;
-		}
-		return;
-	}
-
 	BOOL bKickDown = ( flPitch > KICK_DOWN_PITCH ) ? TRUE : FALSE;
 
 	// Bateria del traje HEV: con bateria gasta -10 y hace 250 dano; sin bateria hace 100
@@ -927,10 +1029,8 @@ void Player_DoKick( CBasePlayer *pPlayer )
 			pPlayer->pev->armorvalue = 0.0f;
 	}
 	float flDamage = bHasBattery ? KICK_DMG_BATTERY : KICK_DMG_NORMAL;
-	g_flKickCooldownEnd[slot] = flNow + KICK_COOLDOWN;
 
-	// Animacion 1ra persona (player_legs.mdl) y 3ra persona (player.mdl)
-	CLIENT_COMMAND( pPlayer->edict(), bKickDown ? "_legs_kick 2\n" : "_legs_kick 1\n" );
+	// Animacion 3ra persona (player.mdl) intacta; 1ra persona (v_kick.mdl) se envia abajo segun hit/miss
 	int iTPSeq = pPlayer->LookupSequence( bKickDown ? "kickdown" : "kick" );
 	if( iTPSeq < 0 )
 		iTPSeq = bKickDown ? 84 : 83;
@@ -1158,6 +1258,10 @@ void Player_DoKick( CBasePlayer *pPlayer )
 	{
 		EMIT_SOUND( ENT( pPlayer->pev ), CHAN_AUTO, bHasBattery ? "player/gordon/kickmissbatery.wav" : "player/gordon/kickmiss.wav", 1.0f, ATTN_NORM );
 	}
+
+	BOOL bDidHit = ( bCountered || bHitSomething ) ? TRUE : FALSE;
+	g_flKickCooldownEnd[slot] = flNow + ( bDidHit ? KICK_COOLDOWN_HIT : KICK_COOLDOWN_MISS );
+	CLIENT_COMMAND( pPlayer->edict(), bDidHit ? "_legs_kick 2\n" : "_legs_kick 1\n" );
 }
 
 static void ResetSprintAndRegen( CBasePlayer *pPlayer )
@@ -4744,6 +4848,7 @@ void CBasePlayer::Precache( void )
 	PRECACHE_SOUND( "player/gordon/kickhitbatery.wav" );
 	PRECACHE_SOUND( "player/gordon/kickcounter.wav" );
 	PRECACHE_SOUND( "player/gordon/doublejump.wav" );
+	PRECACHE_MODEL( "models/v_kick.mdl" );
 
 	m_iTrain |= TRAIN_NEW;
 
@@ -5710,6 +5815,8 @@ void CBasePlayer::ItemPostFrame()
 		return;
 	}
 	//static int fInSelect = FALSE;
+
+	Player_UpdateSilencer( this );
 
 	// check if the player is using a tank
 	if( m_pTank != 0 )

@@ -20,6 +20,11 @@
 #include "weapons.h"
 #include "nodes.h"
 #include "player.h"
+#ifndef CLIENT_DLL
+#include "skill.h"
+#else
+extern "C" int CL_IsGlockSilenced( void );
+#endif
 
 enum glock_e
 {
@@ -100,8 +105,11 @@ int CGlock::AddToPlayer( CBasePlayer *pPlayer )
 
 BOOL CGlock::Deploy()
 {
-	// pev->body = 1;
-	return DefaultDeploy( "models/v_9mmhandgun.mdl", "models/p_9mmhandgun.mdl", GLOCK_DRAW, "onehanded", /*UseDecrement() ? 1 : 0*/ 0 );
+#ifndef CLIENT_DLL
+	if( m_pPlayer )
+		CLIENT_COMMAND( m_pPlayer->edict(), ( pev->body == 1 ) ? "_glock_silencer 1\n" : "_glock_silencer 0\n" );
+#endif
+	return DefaultDeploy( "models/v_9mmhandgun.mdl", "models/p_9mmhandgun.mdl", GLOCK_DRAW, "onehanded", /*UseDecrement() ? 1 : 0*/ 0, pev->body );
 }
 
 void CGlock::SecondaryAttack( void )
@@ -129,7 +137,14 @@ void CGlock::GlockFire( float flSpread, float flCycleTime, BOOL fUseAutoAim )
 
 	m_iClip--;
 
-	m_pPlayer->pev->effects = (int)( m_pPlayer->pev->effects ) | EF_MUZZLEFLASH;
+#ifdef CLIENT_DLL
+	BOOL bSilenced = CL_IsGlockSilenced() ? TRUE : FALSE;
+#else
+	BOOL bSilenced = ( pev->body == 1 ) ? TRUE : FALSE;
+#endif
+
+	if( !bSilenced )
+		m_pPlayer->pev->effects = (int)( m_pPlayer->pev->effects ) | EF_MUZZLEFLASH;
 
 	int flags;
 #if CLIENT_WEAPONS
@@ -140,11 +155,12 @@ void CGlock::GlockFire( float flSpread, float flCycleTime, BOOL fUseAutoAim )
 	// player "shoot" animation
 	m_pPlayer->SetAnimation( PLAYER_ATTACK1 );
 
-	// silenced
-	if( pev->body == 1 )
+	// silenced: enemigos no escuchan el disparo, mayor precision y leve aumento de dano
+	if( bSilenced )
 	{
-		m_pPlayer->m_iWeaponVolume = QUIET_GUN_VOLUME;
+		m_pPlayer->m_iWeaponVolume = 0;
 		m_pPlayer->m_iWeaponFlash = DIM_GUN_FLASH;
+		flSpread *= 0.35f;
 	}
 	else
 	{
@@ -165,10 +181,16 @@ void CGlock::GlockFire( float flSpread, float flCycleTime, BOOL fUseAutoAim )
 		vecAiming = gpGlobals->v_forward;
 	}
 
-	Vector vecDir;
-	vecDir = m_pPlayer->FireBulletsPlayer( 1, vecSrc, vecAiming, Vector( flSpread, flSpread, flSpread ), 8192, BULLET_PLAYER_9MM, 0, 0, m_pPlayer->pev, m_pPlayer->random_seed );
+	int iDamage = 0;
+#ifndef CLIENT_DLL
+	if( bSilenced )
+		iDamage = (int)gSkillData.plrDmg9MM + 3;
+#endif
 
-	PLAYBACK_EVENT_FULL( flags, m_pPlayer->edict(), fUseAutoAim ? m_usFireGlock1 : m_usFireGlock2, 0.0, g_vecZero, g_vecZero, vecDir.x, vecDir.y, 0, 0, ( m_iClip == 0 ) ? 1 : 0, 0 );
+	Vector vecDir;
+	vecDir = m_pPlayer->FireBulletsPlayer( 1, vecSrc, vecAiming, Vector( flSpread, flSpread, flSpread ), 8192, BULLET_PLAYER_9MM, 0, iDamage, m_pPlayer->pev, m_pPlayer->random_seed );
+
+	PLAYBACK_EVENT_FULL( flags, m_pPlayer->edict(), fUseAutoAim ? m_usFireGlock1 : m_usFireGlock2, 0.0, g_vecZero, g_vecZero, vecDir.x, vecDir.y, 0, 0, ( m_iClip == 0 ) ? 1 : 0, bSilenced ? 1 : 0 );
 
 	m_flNextPrimaryAttack = m_flNextSecondaryAttack = GetNextAttackDelay( flCycleTime );
 
@@ -187,9 +209,9 @@ void CGlock::Reload( void )
 	int iResult;
 
 	if( m_iClip == 0 )
-		iResult = DefaultReload( GLOCK_MAX_CLIP, GLOCK_RELOAD, 1.5f );
+		iResult = DefaultReload( GLOCK_MAX_CLIP, GLOCK_RELOAD, 1.5f, pev->body );
 	else
-		iResult = DefaultReload( GLOCK_MAX_CLIP, GLOCK_RELOAD_NOT_EMPTY, 1.5f );
+		iResult = DefaultReload( GLOCK_MAX_CLIP, GLOCK_RELOAD_NOT_EMPTY, 1.5f, pev->body );
 
 	if( iResult )
 	{
@@ -227,7 +249,7 @@ void CGlock::WeaponIdle( void )
 			iAnim = GLOCK_IDLE2;
 			m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 40.0f / 16.0f;
 		}
-		SendWeaponAnim( iAnim, 1 );
+		SendWeaponAnim( iAnim, 1, pev->body );
 	}
 }
 

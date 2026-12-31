@@ -60,6 +60,7 @@ extern void Player_ActivateShield( CBasePlayer *pPlayer );
 extern void Player_OnRespawnCamDone( CBasePlayer *pPlayer );
 extern void Player_DoKick( CBasePlayer *pPlayer );
 extern void Player_DoAttack3( CBasePlayer *pPlayer );
+extern void Player_ToggleSilencer( CBasePlayer *pPlayer );
 
 /*
  * used by kill command and disconnect command
@@ -660,6 +661,16 @@ void ClientCommand( edict_t *pEntity )
 			Player_DoKick( pPlayer );
 	}
 	else if( FStrEq( pcmd, "-kick" ) )
+	{
+		return;
+	}
+	else if( FStrEq( pcmd, "+silencer" ) || FStrEq( pcmd, "silencer" ) )
+	{
+		CBasePlayer *pPlayer = GetClassPtr( (CBasePlayer *)pev );
+		if( pPlayer )
+			Player_ToggleSilencer( pPlayer );
+	}
+	else if( FStrEq( pcmd, "-silencer" ) )
 	{
 		return;
 	}
