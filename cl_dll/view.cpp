@@ -65,6 +65,21 @@ static void Cmd_LegsKick( void )
 	Legs_TriggerKick( iMode );
 }
 
+static int s_iGlockSilenced = 0;
+extern "C" int CL_IsGlockSilenced( void )
+{
+	return s_iGlockSilenced;
+}
+
+static void Cmd_GlockSilencer( void )
+{
+	if( gEngfuncs.Cmd_Argc() >= 2 )
+	{
+		const char *psz = gEngfuncs.Cmd_Argv( 1 );
+		s_iGlockSilenced = ( psz[0] == '1' ) ? 1 : 0;
+	}
+}
+
 #include "r_studioint.h"
 #include "com_model.h"
 #include "studio.h"
@@ -683,6 +698,10 @@ static void V_UpdateViewModelAnims( struct ref_params_s *pparams, cl_entity_t *v
 	g_bContraForceSeq = false;
 	g_bCustomViewAnimActive = false;
 
+	// Mantener visible/oculto el silenciador de la pistola en todas las animaciones (incluido correr)
+	if ( szVMName && strstr( szVMName, "9mmhandgun" ) != NULL )
+		view->curstate.body = s_iGlockSilenced ? 1 : 0;
+
 	// Al cambiar de arma, deja correr su Deploy() limpio
 	if ( strcmp( szVMName, s_szLastModel ) != 0 )
 	{
@@ -726,12 +745,13 @@ static void V_UpdateViewModelAnims( struct ref_params_s *pparams, cl_entity_t *v
 	bool bCurIsIronIdle = ( iIronIdle >= 0 && iCurSeq == iIronIdle );
 	bool bCurIsIronFire = ( iIronFire >= 0 && iCurSeq == iIronFire );
 
-	bool bCurIsProtected = ( V_ContainsI( szLabel, "reload" )  ||
-	                         V_ContainsI( szLabel, "draw" )    ||
-	                         V_ContainsI( szLabel, "deploy" )  ||
-	                         V_ContainsI( szLabel, "holster" ) ||
-	                         V_ContainsI( szLabel, "pump" )    ||
-	                         V_ContainsI( szLabel, "spin" ) );
+	bool bCurIsProtected = ( V_ContainsI( szLabel, "reload" )   ||
+	                         V_ContainsI( szLabel, "draw" )     ||
+	                         V_ContainsI( szLabel, "deploy" )   ||
+	                         V_ContainsI( szLabel, "holster" )  ||
+	                         V_ContainsI( szLabel, "pump" )     ||
+	                         V_ContainsI( szLabel, "spin" )     ||
+	                         V_ContainsI( szLabel, "silencer" ) );
 	bool bCurIsFire = ( !bCurIsProtected && (
 	                    V_ContainsI( szLabel, "fire" )    ||
 	                    V_ContainsI( szLabel, "shoot" )   ||
@@ -2895,6 +2915,7 @@ void V_Init( void )
 	gEngfuncs.pfnAddCommand( "_contra_cancel_aim", Cmd_ContraCancelAim );
 	gEngfuncs.pfnAddCommand( "_tp_shoulder_swap", Cmd_TPShoulderSwap );
 	gEngfuncs.pfnAddCommand( "_legs_kick", Cmd_LegsKick );
+	gEngfuncs.pfnAddCommand( "_glock_silencer", Cmd_GlockSilencer );
 	gEngfuncs.pfnAddCommand( "spin180", Cmd_Spin180 );
 	gEngfuncs.pfnAddCommand( "+spin180", Cmd_Spin180 );
 	gEngfuncs.pfnAddCommand( "-spin180", Cmd_Spin180Up );
