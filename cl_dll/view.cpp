@@ -93,7 +93,7 @@ static void Cmd_DanceState( void )
 			s_bDanceClientActive = false;
 			if( s_bDanceForcedTP )
 			{
-				s_bDanceForcedTP = false
+				s_bDanceForcedTP = false;
 				gEngfuncs.pfnClientCmd( "firstperson\n" );
 			}
 		}
