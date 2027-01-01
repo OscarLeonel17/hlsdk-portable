@@ -598,9 +598,9 @@ void Player_OnCheckpointRespawn( CBasePlayer *pPlayer )
 // PATADA (1P/3P + HEV + COUNTER) + ANIMACIONES 3P
 // ==========================================
 #define KICK_COOLDOWN_MISS    1.0f
-#define KICK_COOLDOWN_HIT     1.5f
-#define KICK_DMG_NORMAL       100.0f
-#define KICK_DMG_BATTERY      250.0f
+#define KICK_COOLDOWN_HIT     1.0f
+#define KICK_DMG_NORMAL       150.0f
+#define KICK_DMG_BATTERY      280.0f
 #define KICK_BATTERY_COST     10.0f
 #define KICK_DOWN_PITCH        38.0f   // >  38 = mirando bien abajo (kickdown)
 
@@ -617,7 +617,8 @@ enum
 	TP_ANIM_LJ_LOOP2,
 	TP_ANIM_LJ_ATERSPIN,
 	TP_ANIM_LAND_FIN,
-	TP_ANIM_SLIDE
+	TP_ANIM_SLIDE,
+	TP_ANIM_DANCE
 };
 
 static float g_flKickCooldownEnd[33];
@@ -668,6 +669,122 @@ static BOOL  g_bSwimAutoHolstered[33];
 static BOOL  g_bSlideActive[33];
 static float g_flSlideStart[33];
 static float g_flSlideEnd[33];
+static BOOL  g_bDanceActive[33];
+static float g_flDanceStart[33];
+static float g_flDanceNextSnd[33];
+#define DANCE_MOVE_SPEED 65.0f
+#define DANCE_GRACE_TIME 0.30f
+
+void Player_StopDance( CBasePlayer *pPlayer )
+{
+	if( !pPlayer )
+		return;
+	int slot = PendingSwitchSlot( pPlayer );
+	if( !g_bDanceActive[slot] )
+		return;
+	g_bDanceActive[slot] = FALSE;
+	g_flDanceStart[slot] = 0.0f;
+	g_flDanceNextSnd[slot] = 0.0f;
+	if( g_iTPAnimState[slot] == TP_ANIM_DANCE )
+		g_iTPAnimState[slot] = TP_ANIM_NONE;
+	if( !g_bPlayerAiming[slot] && !g_bPlayerSprinting[slot] )
+		pPlayer->pev->maxspeed = 0.0f;
+	STOP_SOUND( ENT( pPlayer->pev ), CHAN_STREAM, "misc/gangnam_style.wav" );
+	CLIENT_COMMAND( pPlayer->edict(), "_dance_state 0\n" );
+}
+
+void Player_ToggleDance( CBasePlayer *pPlayer )
+{
+	if( !pPlayer || !pPlayer->IsAlive() || pPlayer->pev->deadflag != DEAD_NO )
+		return;
+	int slot = PendingSwitchSlot( pPlayer );
+	if( g_bDanceActive[slot] )
+	{
+		Player_StopDance( pPlayer );
+		return;
+	}
+	if( pPlayer->pev->waterlevel >= 2 || g_bSlideActive[slot] )
+		return;
+
+	g_bPlayerSprinting[slot] = FALSE;
+	g_bPlayerAiming[slot] = FALSE;
+	g_bDanceActive[slot] = TRUE;
+	g_flDanceStart[slot] = gpGlobals->time;
+	g_flDanceNextSnd[slot] = gpGlobals->time + 0.25f;
+	pPlayer->pev->maxspeed = DANCE_MOVE_SPEED;
+
+	int iDanceSeq = pPlayer->LookupSequence( "gangnam_style" );
+	if( iDanceSeq < 0 ) iDanceSeq = 86;
+	Player_StartTPSeq( pPlayer, TP_ANIM_DANCE, "gangnam_style", iDanceSeq, 0.0f, TRUE );
+	STOP_SOUND( ENT( pPlayer->pev ), CHAN_STREAM, "misc/gangnam_style.wav" );
+	EMIT_SOUND( ENT( pPlayer->pev ), CHAN_STREAM, "misc/gangnam_style.wav", 1.0f, ATTN_NONE );
+	CLIENT_COMMAND( pPlayer->edict(), "_dance_state 1\n" );
+}
+
+static void Player_UpdateDance( CBasePlayer *pPlayer )
+{
+	if( !pPlayer )
+		return;
+	int slot = PendingSwitchSlot( pPlayer );
+	if( !g_bDanceActive[slot] )
+		return;
+
+	float flNow = gpGlobals->time;
+	if( flNow < g_flDanceStart[slot] - 1.0f )
+	{
+		Player_StopDance( pPlayer );
+		return;
+	}
+
+	if( !pPlayer->IsAlive() || pPlayer->pev->deadflag != DEAD_NO || pPlayer->pev->waterlevel >= 2 )
+	{
+		Player_StopDance( pPlayer );
+		return;
+	}
+
+	if( ( flNow - g_flDanceStart[slot] ) >= DANCE_GRACE_TIME )
+	{
+		const int cancelMask = ( IN_ATTACK | IN_ATTACK2 | IN_JUMP | IN_DUCK | IN_USE | IN_RELOAD );
+		if( pPlayer->pev->button & cancelMask )
+		{
+			Player_StopDance( pPlayer );
+			return;
+		}
+	}
+
+	g_bPlayerSprinting[slot] = FALSE;
+	g_bPlayerAiming[slot] = FALSE;
+	pPlayer->pev->maxspeed = DANCE_MOVE_SPEED;
+
+	if( flNow >= g_flDanceNextSnd[slot] )
+	{
+		g_flDanceNextSnd[slot] = flNow + 0.25f;
+		EMIT_SOUND( ENT( pPlayer->pev ), CHAN_STREAM, "misc/gangnam_style.wav", 1.0f, ATTN_NONE );
+	}
+
+	if( g_iTPAnimState[slot] != TP_ANIM_DANCE )
+	{
+		int iDanceSeq = pPlayer->LookupSequence( "gangnam_style" );
+		if( iDanceSeq < 0 ) iDanceSeq = 86;
+		Player_StartTPSeq( pPlayer, TP_ANIM_DANCE, "gangnam_style", iDanceSeq, 0.0f, TRUE );
+	}
+}
+
+void Player_ToggleHelmet( CBasePlayer *pPlayer, const char *pszArg )
+{
+	if( !pPlayer )
+		return;
+	int iNewBody = ( pPlayer->pev->body ? 0 : 1 );
+	if( pszArg && pszArg[0] )
+	{
+		if( pszArg[0] == '1' || !stricmp( pszArg, "on" ) )
+			iNewBody = 1;
+		else if( pszArg[0] == '0' || !stricmp( pszArg, "off" ) )
+			iNewBody = 0;
+	}
+	pPlayer->pev->body = iNewBody;
+	ClientPrint( pPlayer->pev, HUD_PRINTCONSOLE, iNewBody ? "[helmet] Casco ACTIVADO (body=1)\n" : "[helmet] Casco DESACTIVADO (body=0)\n" );
+}
 static float g_flSlideCooldownEnd[33];
 static BOOL  g_bPrevDuckBtn[33];
 static Vector g_vecSlideDir[33];
@@ -963,6 +1080,7 @@ static void Player_ResetKickAndTP( CBasePlayer *pPlayer )
 	g_flTPJumpGraceUntil[slot] = 0.0f;
 	g_bTPLeftGround[slot] = FALSE;
 	CLIENT_COMMAND( pPlayer->edict(), "_legs_kick 0\n" );
+	Player_StopDance( pPlayer );
 	Player_ResetSilencer( pPlayer );
 }
 
@@ -1038,6 +1156,10 @@ static void Player_UpdateThirdPersonAnims( CBasePlayer *pPlayer )
 		}
 		return;
 	}
+
+	// Baile en 3ra persona (loop hasta cancelar)
+	if( iState == TP_ANIM_DANCE )
+		return;
 
 	// Slide en 3ra persona
 	if( iState == TP_ANIM_SLIDE )
@@ -1240,7 +1362,7 @@ void Player_DoKick( CBasePlayer *pPlayer )
 	float flPitch = pPlayer->pev->v_angle.x;
 	BOOL bKickDown = ( flPitch > KICK_DOWN_PITCH ) ? TRUE : FALSE;
 
-	// Bateria del traje HEV: con bateria gasta -10 y hace 250 dano; sin bateria hace 100
+	// Bateria del traje HEV: con bateria gasta -10 y hace 280 dano; sin bateria hace 150
 	BOOL bHasBattery = ( pPlayer->pev->armorvalue > 0.0f ) ? TRUE : FALSE;
 	if( bHasBattery )
 	{
@@ -1250,12 +1372,18 @@ void Player_DoKick( CBasePlayer *pPlayer )
 	}
 	float flDamage = bHasBattery ? KICK_DMG_BATTERY : KICK_DMG_NORMAL;
 
-	// Animacion 3ra persona (player.mdl) intacta; 1ra persona (v_kick.mdl) se envia abajo segun hit/miss
-	int iTPSeq = pPlayer->LookupSequence( bKickDown ? "kickdown" : "kick" );
-	if( iTPSeq < 0 )
-		iTPSeq = bKickDown ? 84 : 83;
-	float flTPDur = Player_GetModelSeqDuration( "models/player.mdl", iTPSeq, 19.0f / 18.0f );
-	Player_StartTPSeq( pPlayer, bKickDown ? TP_ANIM_KICKDOWN : TP_ANIM_KICK, bKickDown ? "kickdown" : "kick", bKickDown ? 84 : 83, flTPDur, FALSE );
+	if( g_bDanceActive[slot] )
+		Player_StopDance( pPlayer );
+
+	// Animacion 3ra persona (player.mdl): si esta en slide, mantener la animacion de slide (no reproducir kick en 3P)
+	if( !Player_IsSliding( pPlayer ) )
+	{
+		int iTPSeq = pPlayer->LookupSequence( bKickDown ? "kickdown" : "kick" );
+		if( iTPSeq < 0 )
+			iTPSeq = bKickDown ? 84 : 83;
+		float flTPDur = Player_GetModelSeqDuration( "models/player.mdl", iTPSeq, 19.0f / 18.0f );
+		Player_StartTPSeq( pPlayer, bKickDown ? TP_ANIM_KICKDOWN : TP_ANIM_KICK, bKickDown ? "kickdown" : "kick", bKickDown ? 84 : 83, flTPDur, FALSE );
+	}
 	pPlayer->pev->punchangle.x += bKickDown ? 2.5f : -2.0f;
 
 	// Direcciones (guardar primero vecFwdAim antes de recalcular vecFwdFlat)
@@ -1618,8 +1746,13 @@ static void UpdateSprintAndRegen( CBasePlayer *pPlayer )
 
 	UpdateCounterAttack( pPlayer );
 
-	// 1. Control de velocidad al apuntar (iron sight) y gasto de bateria HEV al usar +supercorrer
-	if( g_bPlayerAiming[slot] )
+	// 1. Control de velocidad al bailar, apuntar (iron sight) y gasto de bateria HEV al usar +supercorrer
+	if( g_bDanceActive[slot] )
+	{
+		g_bPlayerSprinting[slot] = FALSE;
+		pPlayer->pev->maxspeed = DANCE_MOVE_SPEED;
+	}
+	else if( g_bPlayerAiming[slot] )
 	{
 		g_bPlayerSprinting[slot] = FALSE;
 		pPlayer->pev->maxspeed = AIM_WALK_SPEED;
@@ -3904,6 +4037,7 @@ void CBasePlayer::PreThink( void )
 	UpdateSprintAndRegen( this );
 	Player_UpdateUnderwaterWeapons( this );
 	Player_UpdateSlide( this );
+	Player_UpdateDance( this );
 
 	// So the correct flags get sent to client asap.
 	//
@@ -5079,6 +5213,7 @@ void CBasePlayer::Precache( void )
 	PRECACHE_SOUND( "player/gordon/doublejump.wav" );
 	PRECACHE_MODEL( "models/v_kick.mdl" );
 	PRECACHE_SOUND( "weapons/pl_addsilencer.wav" );
+	PRECACHE_SOUND( "misc/gangnam_style.wav" );
 
 	m_iTrain |= TRAIN_NEW;
 

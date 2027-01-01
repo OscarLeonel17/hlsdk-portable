@@ -62,6 +62,8 @@ extern void Player_DoKick( CBasePlayer *pPlayer );
 extern void Player_DoAttack3( CBasePlayer *pPlayer );
 extern void Player_ToggleSilencer( CBasePlayer *pPlayer );
 extern void Player_ToggleUnarmed( CBasePlayer *pPlayer );
+extern void Player_ToggleDance( CBasePlayer *pPlayer );
+extern void Player_ToggleHelmet( CBasePlayer *pPlayer, const char *pszArg );
 
 /*
  * used by kill command and disconnect command
@@ -680,6 +682,22 @@ void ClientCommand( edict_t *pEntity )
 		CBasePlayer *pPlayer = GetClassPtr( (CBasePlayer *)pev );
 		if( pPlayer )
 			Player_ToggleUnarmed( pPlayer );
+	}
+	else if( FStrEq( pcmd, "dance" ) || FStrEq( pcmd, "baile" ) || FStrEq( pcmd, "+dance" ) )
+	{
+		CBasePlayer *pPlayer = GetClassPtr( (CBasePlayer *)pev );
+		if( pPlayer )
+			Player_ToggleDance( pPlayer );
+	}
+	else if( FStrEq( pcmd, "-dance" ) )
+	{
+		return;
+	}
+	else if( FStrEq( pcmd, "helmet" ) || FStrEq( pcmd, "casco" ) )
+	{
+		CBasePlayer *pPlayer = GetClassPtr( (CBasePlayer *)pev );
+		if( pPlayer )
+			Player_ToggleHelmet( pPlayer, ( CMD_ARGC() >= 2 ) ? CMD_ARGV( 1 ) : "" );
 	}
 	else if( FStrEq( pcmd, "+attack3" ) || FStrEq( pcmd, "attack3" ) )
 	{
