@@ -616,7 +616,8 @@ enum
 	TP_ANIM_LJ_LAND1,
 	TP_ANIM_LJ_LOOP2,
 	TP_ANIM_LJ_ATERSPIN,
-	TP_ANIM_LAND_FIN
+	TP_ANIM_LAND_FIN,
+	TP_ANIM_SLIDE
 };
 
 static float g_flKickCooldownEnd[33];
@@ -659,6 +660,162 @@ BOOL Player_IsSilencerBusy( CBasePlayer *pPlayer )
 		return FALSE;
 	int slot = PendingSwitchSlot( pPlayer );
 	return ( g_iSilencerState[slot] != 0 ) ? TRUE : FALSE;
+}
+
+static void Player_StartTPSeq( CBasePlayer *pPlayer, int iState, const char *szSeq, int iFallbackSeq, float flDuration, BOOL bNoAutoEnd );
+static CBasePlayerItem *g_pSwimSavedItem[33];
+static BOOL  g_bSwimAutoHolstered[33];
+static BOOL  g_bSlideActive[33];
+static float g_flSlideStart[33];
+static float g_flSlideEnd[33];
+static float g_flSlideCooldownEnd[33];
+static BOOL  g_bPrevDuckBtn[33];
+static Vector g_vecSlideDir[33];
+
+#define SLIDE_DURATION      0.90f
+#define SLIDE_SPEED_START   460.0f
+#define SLIDE_SPEED_END     115.0f
+#define SLIDE_COOLDOWN      1.10f
+
+static BOOL Player_IsWeaponBlockedUnderwater( int iId )
+{
+	switch( iId )
+	{
+	case WEAPON_MP5:
+	case WEAPON_SHOTGUN:
+	case WEAPON_PYTHON:
+	case WEAPON_GAUSS:
+	case WEAPON_EGON:
+		return TRUE;
+	default:
+		return FALSE;
+	}
+}
+
+BOOL Player_IsSliding( CBasePlayer *pPlayer )
+{
+	if( !pPlayer )
+		return FALSE;
+	int slot = PendingSwitchSlot( pPlayer );
+	return ( g_bSlideActive[slot] && gpGlobals->time < g_flSlideEnd[slot] ) ? TRUE : FALSE;
+}
+
+static void Player_UpdateUnderwaterWeapons( CBasePlayer *pPlayer )
+{
+	if( !pPlayer || !pPlayer->IsAlive() || pPlayer->pev->deadflag != DEAD_NO )
+		return;
+
+	int slot = PendingSwitchSlot( pPlayer );
+	if( pPlayer->pev->waterlevel >= 3 )
+	{
+		if( pPlayer->m_pActiveItem && Player_IsWeaponBlockedUnderwater( pPlayer->m_pActiveItem->m_iId ) )
+		{
+			CBasePlayerItem *pOld = pPlayer->m_pActiveItem;
+			g_pSwimSavedItem[slot] = pOld;
+			g_bSwimAutoHolstered[slot] = TRUE;
+			ClearPendingSwitch( pPlayer );
+			pPlayer->m_pLastItem = pOld;
+			pOld->Holster();
+			pPlayer->m_pActiveItem = NULL;
+			pPlayer->pev->viewmodel = 0;
+			pPlayer->pev->weaponmodel = 0;
+			pPlayer->m_flNextAttack = UTIL_WeaponTimeBase();
+			extern int gmsgCurWeapon;
+			MESSAGE_BEGIN( MSG_ONE, gmsgCurWeapon, NULL, pPlayer->pev );
+				WRITE_BYTE( 0 );
+				WRITE_BYTE( 0 );
+				WRITE_BYTE( 0 );
+			MESSAGE_END();
+		}
+	}
+	else if( g_bSwimAutoHolstered[slot] )
+	{
+		g_bSwimAutoHolstered[slot] = FALSE;
+		CBasePlayerItem *pRestore = g_pSwimSavedItem[slot];
+		g_pSwimSavedItem[slot] = NULL;
+		if( pRestore && !pPlayer->m_pActiveItem && pPlayer->m_pLastItem == pRestore )
+		{
+			pPlayer->SelectLastItem();
+		}
+	}
+}
+
+static void Player_UpdateSlide( CBasePlayer *pPlayer )
+{
+	if( !pPlayer || !pPlayer->IsAlive() || pPlayer->pev->deadflag != DEAD_NO )
+		return;
+
+	int slot = PendingSwitchSlot( pPlayer );
+	float flNow = gpGlobals->time;
+	BOOL bDuckNow = ( pPlayer->pev->button & IN_DUCK ) ? TRUE : FALSE;
+	BOOL bDuckPressed = ( bDuckNow && !g_bPrevDuckBtn[slot] ) ? TRUE : FALSE;
+	g_bPrevDuckBtn[slot] = bDuckNow;
+
+	if( flNow < g_flSlideEnd[slot] - 5.0f )
+	{
+		g_bSlideActive[slot] = FALSE;
+		g_flSlideEnd[slot] = 0.0f;
+		g_flSlideCooldownEnd[slot] = 0.0f;
+	}
+
+	if( g_bSlideActive[slot] )
+	{
+		if( flNow >= g_flSlideEnd[slot] || pPlayer->pev->waterlevel >= 2 )
+		{
+			g_bSlideActive[slot] = FALSE;
+			if( g_iTPAnimState[slot] == TP_ANIM_SLIDE )
+				g_iTPAnimState[slot] = TP_ANIM_NONE;
+			return;
+		}
+
+		float flFrac = ( flNow - g_flSlideStart[slot] ) / SLIDE_DURATION;
+		if( flFrac < 0.0f ) flFrac = 0.0f;
+		if( flFrac > 1.0f ) flFrac = 1.0f;
+
+		float flSpeed = SLIDE_SPEED_START + ( SLIDE_SPEED_END - SLIDE_SPEED_START ) * flFrac;
+		pPlayer->pev->velocity.x = g_vecSlideDir[slot].x * flSpeed;
+		pPlayer->pev->velocity.y = g_vecSlideDir[slot].y * flSpeed;
+		pPlayer->pev->flags |= FL_DUCKING;
+		pPlayer->pev->view_ofs = Vector( 0.0f, 0.0f, 12.0f );
+		return;
+	}
+
+	BOOL bOnGround = ( pPlayer->pev->flags & FL_ONGROUND ) ? TRUE : FALSE;
+	float flHorizSpeed = pPlayer->pev->velocity.Length2D();
+
+	if( bDuckPressed && bOnGround && pPlayer->pev->waterlevel < 2 &&
+	    Player_IsSprinting( pPlayer ) && flHorizSpeed >= 180.0f &&
+	    flNow >= g_flSlideCooldownEnd[slot] )
+	{
+		Vector vecDir( pPlayer->pev->velocity.x, pPlayer->pev->velocity.y, 0.0f );
+		float flLen = vecDir.Length2D();
+		if( flLen < 1.0f )
+		{
+			UTIL_MakeVectors( Vector( 0.0f, pPlayer->pev->v_angle.y, 0.0f ) );
+			vecDir = gpGlobals->v_forward;
+			vecDir.z = 0.0f;
+			flLen = vecDir.Length2D();
+		}
+		if( flLen > 0.001f )
+			vecDir = vecDir * ( 1.0f / flLen );
+
+		g_vecSlideDir[slot] = vecDir;
+		g_bSlideActive[slot] = TRUE;
+		g_flSlideStart[slot] = flNow;
+		g_flSlideEnd[slot] = flNow + SLIDE_DURATION;
+		g_flSlideCooldownEnd[slot] = flNow + SLIDE_COOLDOWN;
+		g_bPlayerSprinting[slot] = FALSE;
+
+		pPlayer->pev->flags |= FL_DUCKING;
+		pPlayer->pev->view_ofs = Vector( 0.0f, 0.0f, 12.0f );
+		pPlayer->pev->velocity.x = vecDir.x * SLIDE_SPEED_START;
+		pPlayer->pev->velocity.y = vecDir.y * SLIDE_SPEED_START;
+
+		CLIENT_COMMAND( pPlayer->edict(), UTIL_VarArgs( "_player_slide %.2f\n", SLIDE_DURATION ) );
+		int iTPSlide = pPlayer->LookupSequence( "slide" );
+		if( iTPSlide >= 0 )
+			Player_StartTPSeq( pPlayer, TP_ANIM_SLIDE, "slide", iTPSlide, SLIDE_DURATION, FALSE );
+	}
 }
 
 void Player_ToggleUnarmed( CBasePlayer *pPlayer )
@@ -882,6 +1039,14 @@ static void Player_UpdateThirdPersonAnims( CBasePlayer *pPlayer )
 		return;
 	}
 
+	// Slide en 3ra persona
+	if( iState == TP_ANIM_SLIDE )
+	{
+		if( flNow >= g_flTPAnimEnd[slot] )
+			g_iTPAnimState[slot] = TP_ANIM_NONE;
+		return;
+	}
+
 	// Patada en 3ra persona
 	if( iState == TP_ANIM_KICK || iState == TP_ANIM_KICKDOWN )
 	{
@@ -1060,8 +1225,8 @@ void Player_DoKick( CBasePlayer *pPlayer )
 	if( flNow < g_flKickCooldownEnd[slot] )
 		return;
 
-	// No patear agachado
-	if( FBitSet( pPlayer->pev->flags, FL_DUCKING ) || ( pPlayer->pev->button & IN_DUCK ) )
+	// No patear agachado (si esta haciendo slide SI se permite patear)
+	if( !Player_IsSliding( pPlayer ) && ( FBitSet( pPlayer->pev->flags, FL_DUCKING ) || ( pPlayer->pev->button & IN_DUCK ) ) )
 	{
 		if( flNow >= g_flKickMsgCooldown[slot] )
 		{
@@ -3737,6 +3902,8 @@ void CBasePlayer::PreThink( void )
 		return;
 	}
 	UpdateSprintAndRegen( this );
+	Player_UpdateUnderwaterWeapons( this );
+	Player_UpdateSlide( this );
 
 	// So the correct flags get sent to client asap.
 	//
