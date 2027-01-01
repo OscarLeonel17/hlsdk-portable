@@ -661,6 +661,45 @@ BOOL Player_IsSilencerBusy( CBasePlayer *pPlayer )
 	return ( g_iSilencerState[slot] != 0 ) ? TRUE : FALSE;
 }
 
+void Player_ToggleUnarmed( CBasePlayer *pPlayer )
+{
+	if( !pPlayer || !pPlayer->IsAlive() || pPlayer->pev->deadflag != DEAD_NO )
+		return;
+
+	int slot = PendingSwitchSlot( pPlayer );
+	if( g_bContraActive[slot] )
+		return;
+
+	ClearPendingSwitch( pPlayer );
+	if( g_iSilencerState[slot] != 0 )
+	{
+		g_iSilencerState[slot] = 0;
+		g_flSilencerStepTime[slot] = 0.0f;
+		CLIENT_COMMAND( pPlayer->edict(), "_glock_silencer_busy 0\n" );
+	}
+
+	if( pPlayer->m_pActiveItem )
+	{
+		CBasePlayerItem *pOld = pPlayer->m_pActiveItem;
+		pPlayer->m_pLastItem = pOld;
+		pOld->Holster();
+		pPlayer->m_pActiveItem = NULL;
+		pPlayer->pev->viewmodel = 0;
+		pPlayer->pev->weaponmodel = 0;
+		pPlayer->m_flNextAttack = UTIL_WeaponTimeBase();
+		extern int gmsgCurWeapon;
+		MESSAGE_BEGIN( MSG_ONE, gmsgCurWeapon, NULL, pPlayer->pev );
+			WRITE_BYTE( 0 );
+			WRITE_BYTE( 0 );
+			WRITE_BYTE( 0 );
+		MESSAGE_END();
+	}
+	else if( pPlayer->m_pLastItem )
+	{
+		pPlayer->SelectLastItem();
+	}
+}
+
 void Player_ToggleSilencer( CBasePlayer *pPlayer )
 {
 	if( !pPlayer || !pPlayer->IsAlive() || pPlayer->pev->deadflag != DEAD_NO )
