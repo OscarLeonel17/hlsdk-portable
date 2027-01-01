@@ -63,6 +63,42 @@ static void Cmd_LegsSlide( void )
 	}
 	Legs_TriggerSlide( flDur );
 }
+static bool s_bDanceClientActive = false;
+static bool s_bDanceForcedTP = false;
+static void Cmd_DanceState( void )
+{
+	int iOn = 0;
+	if( gEngfuncs.Cmd_Argc() >= 2 && gEngfuncs.Cmd_Argv( 1 )[0] == '1' )
+		iOn = 1;
+	if( iOn )
+	{
+		if( !s_bDanceClientActive )
+		{
+			if( !CL_IsThirdPerson() )
+			{
+				s_bDanceForcedTP = true;
+				gEngfuncs.pfnClientCmd( "thirdperson\n" );
+			}
+			else
+			{
+				s_bDanceForcedTP = false;
+			}
+			s_bDanceClientActive = true;
+		}
+	}
+	else
+	{
+		if( s_bDanceClientActive )
+		{
+			s_bDanceClientActive = false;
+			if( s_bDanceForcedTP )
+			{
+				s_bDanceForcedTP = false
+				gEngfuncs.pfnClientCmd( "firstperson\n" );
+			}
+		}
+	}
+}
 static void Cmd_LegsKick( void )
 {
 	int iMode = 0;
@@ -2986,6 +3022,7 @@ void V_Init( void )
 	gEngfuncs.pfnAddCommand( "_tp_shoulder_swap", Cmd_TPShoulderSwap );
 	gEngfuncs.pfnAddCommand( "_legs_kick", Cmd_LegsKick );
 	gEngfuncs.pfnAddCommand( "_player_slide", Cmd_LegsSlide );
+	gEngfuncs.pfnAddCommand( "_dance_state", Cmd_DanceState );
 	gEngfuncs.pfnAddCommand( "_glock_silencer", Cmd_GlockSilencer );
 	gEngfuncs.pfnAddCommand( "_glock_silencer_busy", Cmd_GlockSilencerBusy );
 	gEngfuncs.pfnAddCommand( "spin180", Cmd_Spin180 );
