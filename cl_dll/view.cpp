@@ -51,6 +51,18 @@ void V_DropPunchAngle( float frametime, float *ev_punchangle );
 void VectorAngles( const float *forward, float *angles );
 
 extern void Legs_TriggerKick( int iMode );
+extern void Legs_TriggerSlide( float flDuration );
+static void Cmd_LegsSlide( void )
+{
+	float flDur = 0.90f;
+	if( gEngfuncs.Cmd_Argc() >= 2 )
+	{
+		float v = (float)atof( gEngfuncs.Cmd_Argv( 1 ) );
+		if( v > 0.1f && v < 5.0f )
+			flDur = v;
+	}
+	Legs_TriggerSlide( flDur );
+}
 static void Cmd_LegsKick( void )
 {
 	int iMode = 0;
@@ -2973,6 +2985,7 @@ void V_Init( void )
 	gEngfuncs.pfnAddCommand( "_contra_cancel_aim", Cmd_ContraCancelAim );
 	gEngfuncs.pfnAddCommand( "_tp_shoulder_swap", Cmd_TPShoulderSwap );
 	gEngfuncs.pfnAddCommand( "_legs_kick", Cmd_LegsKick );
+	gEngfuncs.pfnAddCommand( "_player_slide", Cmd_LegsSlide );
 	gEngfuncs.pfnAddCommand( "_glock_silencer", Cmd_GlockSilencer );
 	gEngfuncs.pfnAddCommand( "_glock_silencer_busy", Cmd_GlockSilencerBusy );
 	gEngfuncs.pfnAddCommand( "spin180", Cmd_Spin180 );

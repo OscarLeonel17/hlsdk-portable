@@ -52,6 +52,10 @@ static cvar_t *cl_firstperson_body_crouch_offset = NULL;
 static cvar_t *cl_firstperson_body_back_offset = NULL;
 static cvar_t *cl_firstperson_body_z = NULL;
 static cvar_t *cl_firstperson_body_turn = NULL;
+static cvar_t *cl_firstperson_body_swim_offset = NULL;
+static cvar_t *cl_firstperson_body_swim_z = NULL;
+static cvar_t *cl_firstperson_body_slide_offset = NULL;
+static cvar_t *cl_firstperson_body_slide_z = NULL;
 
 static bool IsFirstPersonShadowActive( void )
 {
@@ -72,6 +76,22 @@ static bool IsFirstPersonShadowActive( void )
 		return false;
 
 	return true;
+}
+
+static bool  s_bLegsSlideActive = false;
+static float s_flLegsSlideStart = -10.0f;
+static float s_flLegsSlideDur = 0.90f;
+
+void Legs_TriggerSlide( float flDuration )
+{
+	if( flDuration <= 0.05f )
+	{
+		s_bLegsSlideActive = false;
+		return;
+	}
+	s_bLegsSlideActive = true;
+	s_flLegsSlideStart = gEngfuncs.GetClientTime();
+	s_flLegsSlideDur = flDuration;
 }
 
 static int   s_iLegsKickMode = 0;       // 0 = nada, 1 = kick (miss, seq 0), 2 = kickhit (hit, seq 1)
@@ -332,6 +352,18 @@ static void UpdateFirstPersonBody( void )
 	if( !cl_firstperson_body_turn )
 		cl_firstperson_body_turn = gEngfuncs.pfnRegisterVariable( "cl_firstperson_body_turn", "1", FCVAR_ARCHIVE );
 
+	if( !cl_firstperson_body_swim_offset )
+		cl_firstperson_body_swim_offset = gEngfuncs.pfnRegisterVariable( "cl_firstperson_body_swim_offset", "-10", FCVAR_ARCHIVE );
+
+	if( !cl_firstperson_body_swim_z )
+		cl_firstperson_body_swim_z = gEngfuncs.pfnRegisterVariable( "cl_firstperson_body_swim_z", "-8", FCVAR_ARCHIVE );
+
+	if( !cl_firstperson_body_slide_offset )
+		cl_firstperson_body_slide_offset = gEngfuncs.pfnRegisterVariable( "cl_firstperson_body_slide_offset", "-12", FCVAR_ARCHIVE );
+
+	if( !cl_firstperson_body_slide_z )
+		cl_firstperson_body_slide_z = gEngfuncs.pfnRegisterVariable( "cl_firstperson_body_slide_z", "-6", FCVAR_ARCHIVE );
+
 	int modelindex = 0;
 	struct model_s *mod = gEngfuncs.CL_LoadModel( "models/player_legs.mdl", &modelindex );
 	if( !mod )
@@ -448,8 +480,21 @@ static void UpdateFirstPersonBody( void )
 
 	VectorCopy( vecRawBaseOrigin, vecBaseOrigin );
 
+	if( s_bLegsSlideActive )
+	{
+		if( flNow < s_flLegsSlideStart )
+			s_flLegsSlideStart = flNow;
+		if( ( flNow - s_flLegsSlideStart ) >= s_flLegsSlideDur || iWaterLevel >= 2 )
+			s_bLegsSlideActive = false;
+	}
+
+	bool bIsSwimming = ( iWaterLevel >= 2 && s_bInAir );
 	float totalForwardOffset = cl_firstperson_body_offset ? cl_firstperson_body_offset->value : -18.0f;
-	if( bDucking && cl_firstperson_body_crouch_offset )
+	if( s_bLegsSlideActive && cl_firstperson_body_slide_offset )
+		totalForwardOffset += cl_firstperson_body_slide_offset->value;
+	else if( bIsSwimming && cl_firstperson_body_swim_offset )
+		totalForwardOffset += cl_firstperson_body_swim_offset->value;
+	else if( bDucking && cl_firstperson_body_crouch_offset )
 		totalForwardOffset += cl_firstperson_body_crouch_offset->value;
 
 	// Si corre hacia atras, empujar extra hacia atras para compensar inclinacion hacia la camara
@@ -465,6 +510,10 @@ static void UpdateFirstPersonBody( void )
 
 	if( cl_firstperson_body_z && cl_firstperson_body_z->value != 0.0f )
 		vecBaseOrigin[2] += cl_firstperson_body_z->value;
+	if( s_bLegsSlideActive && cl_firstperson_body_slide_z )
+		vecBaseOrigin[2] += cl_firstperson_body_slide_z->value;
+	else if( bIsSwimming && cl_firstperson_body_swim_z )
+		vecBaseOrigin[2] += cl_firstperson_body_swim_z->value;
 
 	// Giro de las piernas hacia la direccion de movimiento (como el jugador en tercera persona).
 	// cl_firstperson_body_turn: 0 = siempre de frente, 1 = giran hacia donde caminas.
@@ -478,7 +527,7 @@ static void UpdateFirstPersonBody( void )
 
 		float flTurnAmt = cl_firstperson_body_turn ? cl_firstperson_body_turn->value : 0.0f;
 		float flTarget = 0.0f;
-		if( flTurnAmt > 0.0f && s_flSmoothSpeed2D > 40.0f && !s_bInAir && s_iLegsKickMode == 0 )
+		if( flTurnAmt > 0.0f && s_flSmoothSpeed2D > 40.0f && !s_bInAir && s_iLegsKickMode == 0 && !s_bLegsSlideActive && !bIsSwimming )
 		{
 			float moveYaw = atan2f( useVelY, useVelX ) * 57.29578f;
 			float rel = AngDiff180( moveYaw - vecViewAngles[1] );
@@ -579,6 +628,9 @@ static void UpdateFirstPersonBody( void )
 	if( seqJump < 0 ) seqJump = FindSequenceByName( mod, "hop" );
 	if( seqJump < 0 ) seqJump = FindSequenceBySub( mod, "jump" );
 
+	int seqSlide = FindSequenceByName( mod, "slide" );
+	if( seqSlide < 0 ) seqSlide = FindSequenceBySub( mod, "slide" );
+
 	int seqSwim = FindSequenceByName( mod, "swim" );
 	if( seqSwim < 0 ) seqSwim = FindSequenceBySub( mod, "swim" );
 	int seqTread = FindSequenceByName( mod, "treadwater" );
@@ -609,7 +661,13 @@ static void UpdateFirstPersonBody( void )
 
 	int targetSeq = seqIdle;
 	bool bIsJumpSeq = false;
-	if( iWaterLevel >= 2 && s_bInAir && ( seqSwim >= 0 || seqTread >= 0 ) )
+	bool bIsSlideSeq = false;
+	if( s_bLegsSlideActive && seqSlide >= 0 )
+	{
+		targetSeq = seqSlide;
+		bIsSlideSeq = true;
+	}
+	else if( iWaterLevel >= 2 && s_bInAir && ( seqSwim >= 0 || seqTread >= 0 ) )
 	{
 		// nadando / flotando
 		if( s_flSmoothSpeed2D > 20.0f && seqSwim >= 0 )
@@ -691,18 +749,27 @@ static void UpdateFirstPersonBody( void )
 	{
 		float flFrames = (float)( pCurDesc->numframes - 1 );
 
-		if( bLocomotion && pCurDesc->linearmovement[0] > 1.0f )
-			s_flPhase += ( s_flSmoothSpeed2D * animDt ) / pCurDesc->linearmovement[0];   // por distancia
-		else if( pCurDesc->fps > 0.0f )
-			s_flPhase += ( animDt * pCurDesc->fps ) / flFrames;                           // por tiempo
-
-		if( bIsJumpSeq )
+		if( bIsSlideSeq && s_flLegsSlideDur > 0.05f )
 		{
-			if( s_flPhase > 0.999f ) s_flPhase = 0.999f;          // el salto se queda en el ultimo frame
+			s_flPhase = ( flNow - s_flLegsSlideStart ) / s_flLegsSlideDur;
+			if( s_flPhase < 0.0f ) s_flPhase = 0.0f;
+			if( s_flPhase > 0.999f ) s_flPhase = 0.999f;          // sin loop: queda agachado al final
 		}
 		else
 		{
-			s_flPhase -= floorf( s_flPhase );                      // bucle
+			if( bLocomotion && pCurDesc->linearmovement[0] > 1.0f )
+				s_flPhase += ( s_flSmoothSpeed2D * animDt ) / pCurDesc->linearmovement[0];   // por distancia
+			else if( pCurDesc->fps > 0.0f )
+				s_flPhase += ( animDt * pCurDesc->fps ) / flFrames;                           // por tiempo
+
+			if( bIsJumpSeq )
+			{
+				if( s_flPhase > 0.999f ) s_flPhase = 0.999f;          // el salto se queda en el ultimo frame
+			}
+			else
+			{
+				s_flPhase -= floorf( s_flPhase );                      // bucle
+			}
 		}
 	}
 	else
@@ -789,7 +856,17 @@ static void UpdateFirstPersonShadow( void )
 		strncpy( szWantPath, "models/player.mdl", sizeof( szWantPath ) - 1 );
 	szWantPath[sizeof( szWantPath ) - 1] = 0;
 
-	if( strcmp( s_szLastModel, szWantPath ) != 0 || !s_pCachedMod )
+	float flNowCheck = gEngfuncs.GetClientTime();
+	static float s_flLastShadowTime = -1.0f;
+	if( flNowCheck < s_flLastShadowTime || ( flNowCheck - s_flLastShadowTime ) > 2.0f )
+	{
+		s_pCachedMod = NULL;
+		s_iCachedModIdx = 0;
+		s_szLastModel[0] = 0;
+	}
+	s_flLastShadowTime = flNowCheck;
+
+	if( strcmp( s_szLastModel, szWantPath ) != 0 || !s_pCachedMod || s_iCachedModIdx <= 0 )
 	{
 		strncpy( s_szLastModel, szWantPath, sizeof( s_szLastModel ) - 1 );
 		s_szLastModel[sizeof( s_szLastModel ) - 1] = 0;
