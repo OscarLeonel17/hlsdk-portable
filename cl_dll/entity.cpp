@@ -149,6 +149,27 @@ static int FindSequenceByName( struct model_s *mod, const char *name )
 	return -1;
 }
 
+static void SetBodyGroupByName( studiohdr_t *phdr, int &iBody, const char *pszPartName, int iSubModel )
+{
+	if( !phdr || !pszPartName || phdr->numbodyparts <= 0 )
+		return;
+
+	mstudiobodyparts_t *pbody = (mstudiobodyparts_t *)( (byte *)phdr + phdr->bodypartindex );
+	for( int i = 0; i < phdr->numbodyparts; i++ )
+	{
+		if( !stricmp( pbody[i].name, pszPartName ) )
+		{
+			if( pbody[i].nummodels <= 1 || pbody[i].base <= 0 )
+				return;
+			int iCurrent = ( iBody / pbody[i].base ) % pbody[i].nummodels;
+			if( iSubModel < 0 ) iSubModel = 0;
+			if( iSubModel >= pbody[i].nummodels ) iSubModel = pbody[i].nummodels - 1;
+			iBody = ( iBody - ( iCurrent * pbody[i].base ) ) + ( iSubModel * pbody[i].base );
+			return;
+		}
+	}
+}
+
 static int FindSequenceBySub( struct model_s *mod, const char *sub )
 {
 	if( !mod || !sub || mod->type != mod_studio )
@@ -488,8 +509,20 @@ static void UpdateFirstPersonBody( void )
 	g_PlayerFP.curstate.scale = 1.0f;
 	g_PlayerFP.curstate.msg_time = flNow;
 	g_PlayerFP.curstate.weaponmodel = 0;
-	// Oculta pierna_derecha (Submodel 2 -> body = 1) mientras se dibuja v_kick.mdl
-	g_PlayerFP.curstate.body = ( s_iLegsKickMode > 0 ) ? 1 : 0;
+	// Control independiente de submodelos en player_legs.mdl (torso, leg_L, leg_R, arm_L, arm_R)
+	{
+		studiohdr_t *pBodyHdr = (studiohdr_t *)IEngineStudio.Mod_Extradata( mod );
+		cl_entity_t *pView = gEngfuncs.GetViewModel();
+		bool bHasWeapon = ( pView && pView->model && pView->model->name[0] != 0 );
+		bool bIsCrowbar = ( bHasWeapon && ContainsInsensitive( pView->model->name, "crowbar" ) );
+
+		int iLegsBody = 0;
+		SetBodyGroupByName( pBodyHdr, iLegsBody, "leg_L", 0 );                                // siempre visible
+		SetBodyGroupByName( pBodyHdr, iLegsBody, "leg_R", ( s_iLegsKickMode > 0 ) ? 1 : 0 );  // oculta al patear (v_kick.mdl)
+		SetBodyGroupByName( pBodyHdr, iLegsBody, "arm_L", ( !bHasWeapon || bIsCrowbar ) ? 0 : 1 ); // visible sin arma o con palanca
+		SetBodyGroupByName( pBodyHdr, iLegsBody, "arm_R", ( !bHasWeapon ) ? 0 : 1 );               // visible solo sin arma
+		g_PlayerFP.curstate.body = iLegsBody;
+	}
 	g_PlayerFP.curstate.movetype = MOVETYPE_NONE;
 	g_PlayerFP.curstate.solid = SOLID_NOT;
 	g_PlayerFP.curstate.framerate = ( s_flSmoothSpeed2D > 330.0f ) ? 1.15f : 1.0f;
@@ -702,8 +735,15 @@ static void UpdateFirstPersonBody( void )
 	if( !s_bInfoReported )
 	{
 		s_bInfoReported = true;
-		gEngfuncs.Con_Printf( "[legs] OK modelo cargado: index=%d numseq=%d idle=%d walk=%d run=%d jump=%d crouch_idle=%d crouch_walk=%d\n",
-			modelindex, phdr ? phdr->numseq : -1, seqIdle, seqRun1, seqRun2, seqJump, seqCrouchIdle, seqCrouchWalk );
+		gEngfuncs.Con_Printf( "[legs] OK modelo cargado: index=%d numseq=%d bodyparts=%d idle=%d walk=%d run=%d jump=%d crouch_idle=%d crouch_walk=%d\n",
+			modelindex, phdr ? phdr->numseq : -1, phdr ? phdr->numbodyparts : -1, seqIdle, seqRun1, seqRun2, seqJump, seqCrouchIdle, seqCrouchWalk );
+		if( phdr && phdr->numbodyparts > 0 )
+		{
+			mstudiobodyparts_t *pb = (mstudiobodyparts_t *)( (byte *)phdr + phdr->bodypartindex );
+			for( int i = 0; i < phdr->numbodyparts && i < 16; i++ )
+				gEngfuncs.Con_Printf( "[legs] bodypart[%d] = '%s' (models=%d base=%d)\n",
+					i, pb[i].name, pb[i].nummodels, pb[i].base );
+		}
 		if( phdr )
 		{
 			mstudioseqdesc_t *pseq = (mstudioseqdesc_t *)( (byte *)phdr + phdr->seqindex );
