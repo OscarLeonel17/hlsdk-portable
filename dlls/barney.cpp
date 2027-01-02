@@ -109,6 +109,7 @@ public:
 	float m_flNextProtectTime;
 	float m_flNextRestHeal;
 	float m_flCalmTime;
+	float m_flNextTacticalTime;
 	Vector m_vecTacticalGoal;
 
 	CUSTOM_SCHEDULES
@@ -134,6 +135,7 @@ TYPEDESCRIPTION	CBarney::m_SaveData[] =
 	DEFINE_FIELD( CBarney, m_flNextProtectTime, FIELD_TIME ),
 	DEFINE_FIELD( CBarney, m_flNextRestHeal, FIELD_TIME ),
 	DEFINE_FIELD( CBarney, m_flCalmTime, FIELD_TIME ),
+	DEFINE_FIELD( CBarney, m_flNextTacticalTime, FIELD_TIME ),
 	DEFINE_FIELD( CBarney, m_vecTacticalGoal, FIELD_POSITION_VECTOR ),
 };
 
@@ -480,12 +482,14 @@ void CBarney::StartTask( Task_t *pTask )
 			}
 			else
 			{
+				m_flNextTacticalTime = gpGlobals->time + 3.0f;
 				TaskFail();
 			}
 		}
 		break;
 	case TASK_BA_HEAL_DANCE:
 		{
+			m_flNextHealTry = gpGlobals->time + 5.0f;
 			int iSeq = LookupSequence( "idle3" );
 			if( iSeq == -1 )
 			{
@@ -795,6 +799,7 @@ void CBarney::Spawn()
 	m_flNextProtectTime = 0.0f;
 	m_flNextRestHeal = 0.0f;
 	m_flCalmTime = gpGlobals->time;
+	m_flNextTacticalTime = 0.0f;
 	m_vecTacticalGoal = pev->origin;
 
 	m_afCapability = bits_CAP_HEAR | bits_CAP_TURN_HEAD | bits_CAP_DOORS_GROUP;
@@ -1122,7 +1127,7 @@ Schedule_t *CBarney::GetSchedule( void )
 			int iAllies = CountNearbyBarneys( 520.0f, &pNearAlly );
 
 			// Si el jugador tiene poca vida, Barney se interpone para recibir el fuego
-			if( bPlrLowHP && pEnemy && gpGlobals->time >= m_flNextProtectTime )
+			if( bPlrLowHP && pEnemy && gpGlobals->time >= m_flNextProtectTime && gpGlobals->time >= m_flNextTacticalTime )
 			{
 				Vector vecDir = pEnemy->pev->origin - pPlr->pev->origin;
 				vecDir.z = 0.0f;
@@ -1131,7 +1136,10 @@ Schedule_t *CBarney::GetSchedule( void )
 					m_vecTacticalGoal = pPlr->pev->origin + vecDir.Normalize() * 72.0f;
 					m_flNextProtectTime = gpGlobals->time + 2.5f;
 					if( ( m_vecTacticalGoal - pev->origin ).Length() > 90.0f )
+					{
+						m_flNextTacticalTime = gpGlobals->time + 2.5f;
 						return GetScheduleOfType( SCHED_BA_MOVE_TO_TACTICAL );
+					}
 				}
 			}
 
@@ -1142,11 +1150,12 @@ Schedule_t *CBarney::GetSchedule( void )
 				float flDistAG = ( pEnemy->pev->origin - pev->origin ).Length();
 				if( iAGrunts >= 2 )
 				{
-					if( pPlr && !bPlrLowHP && ( pPlr->pev->origin - pev->origin ).Length() > 140.0f )
+					if( pPlr && !bPlrLowHP && gpGlobals->time >= m_flNextTacticalTime && ( pPlr->pev->origin - pev->origin ).Length() > 140.0f )
 					{
 						Vector vecAway = pPlr->pev->origin - pEnemy->pev->origin;
 						vecAway.z = 0.0f;
 						m_vecTacticalGoal = pPlr->pev->origin + ( vecAway.Length() > 1.0f ? vecAway.Normalize() * 80.0f : Vector( 0, 0, 0 ) );
+						m_flNextTacticalTime = gpGlobals->time + 2.5f;
 						return GetScheduleOfType( SCHED_BA_MOVE_TO_TACTICAL );
 					}
 					return GetScheduleOfType( SCHED_BA_RETREAT_COVER );
@@ -1161,13 +1170,14 @@ Schedule_t *CBarney::GetSchedule( void )
 			if( bLowHP && !bPlrLowHP )
 			{
 				float flEnemyDist = pEnemy ? ( pEnemy->pev->origin - pev->origin ).Length() : 999.0f;
-				if( pPlr && flEnemyDist < 420.0f && ( pPlr->pev->origin - pev->origin ).Length() > 130.0f )
+				if( pPlr && pEnemy && gpGlobals->time >= m_flNextTacticalTime && flEnemyDist < 420.0f && ( pPlr->pev->origin - pev->origin ).Length() > 130.0f )
 				{
 					Vector vecBehind = pPlr->pev->origin - ( pEnemy->pev->origin - pPlr->pev->origin );
 					vecBehind.z = pPlr->pev->origin.z;
 					Vector vecDir = vecBehind - pPlr->pev->origin;
 					vecDir.z = 0.0f;
 					m_vecTacticalGoal = pPlr->pev->origin + ( vecDir.Length() > 1.0f ? vecDir.Normalize() * 85.0f : Vector( 0, 0, 0 ) );
+					m_flNextTacticalTime = gpGlobals->time + 2.5f;
 					return GetScheduleOfType( SCHED_BA_MOVE_TO_TACTICAL );
 				}
 				if( flEnemyDist > 260.0f && gpGlobals->time >= m_flNextHealTry )
@@ -1182,9 +1192,10 @@ Schedule_t *CBarney::GetSchedule( void )
 				int iEnemyAllies = CountNearbyEnemies( pEnemy->pev->origin, 420.0f );
 				if( iEnemyAllies >= 3 && iAllies == 0 )
 				{
-					if( pPlr && ( pPlr->pev->origin - pev->origin ).Length() > 140.0f )
+					if( pPlr && gpGlobals->time >= m_flNextTacticalTime && ( pPlr->pev->origin - pev->origin ).Length() > 140.0f )
 					{
 						m_vecTacticalGoal = pPlr->pev->origin;
+						m_flNextTacticalTime = gpGlobals->time + 2.5f;
 						return GetScheduleOfType( SCHED_BA_MOVE_TO_TACTICAL );
 					}
 					return GetScheduleOfType( SCHED_BA_RETREAT_COVER );
@@ -1207,7 +1218,7 @@ Schedule_t *CBarney::GetSchedule( void )
 				float flEDist = ( pEnemy->pev->origin - pev->origin ).Length();
 				BOOL bHoundClose = ( FClassnameIs( pEnemy->pev, "monster_houndeye" ) && flEDist < 300.0f );
 				BOOL bZombieClose = ( FClassnameIs( pEnemy->pev, "monster_zombie" ) && flEDist < 175.0f );
-				if( bHoundClose || bZombieClose )
+				if( ( bHoundClose || bZombieClose ) && gpGlobals->time >= m_flNextTacticalTime )
 				{
 					Vector vecAway = pev->origin - pEnemy->pev->origin;
 					vecAway.z = 0.0f;
@@ -1222,6 +1233,7 @@ Schedule_t *CBarney::GetSchedule( void )
 					if( trBack.flFraction > 0.35f )
 					{
 						m_vecTacticalGoal = trBack.vecEndPos;
+						m_flNextTacticalTime = gpGlobals->time + 2.5f;
 						return GetScheduleOfType( SCHED_BA_MOVE_TO_TACTICAL );
 					}
 				}

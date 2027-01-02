@@ -186,6 +186,7 @@ public:
 	EHANDLE m_hReviveTarget;
 	float m_flNextReviveCheck;
 	float m_flReviveEndTime;
+	float m_flCanBeRevivedUntil;
 	float m_flNextSoundScan;
 	float m_flNextSatchelScan;
 
@@ -237,6 +238,7 @@ TYPEDESCRIPTION	CHGrunt::m_SaveData[] =
 	DEFINE_FIELD( CHGrunt, m_hReviveTarget, FIELD_EHANDLE ),
 	DEFINE_FIELD( CHGrunt, m_flNextReviveCheck, FIELD_TIME ),
 	DEFINE_FIELD( CHGrunt, m_flReviveEndTime, FIELD_TIME ),
+	DEFINE_FIELD( CHGrunt, m_flCanBeRevivedUntil, FIELD_TIME ),
 	DEFINE_FIELD( CHGrunt, m_flNextSoundScan, FIELD_TIME ),
 	DEFINE_FIELD( CHGrunt, m_flNextSatchelScan, FIELD_TIME ),
 };
@@ -912,6 +914,15 @@ int CHGrunt::TakeDamage( entvars_t *pevInflictor, entvars_t *pevAttacker, float 
 		}
 	}
 
+	if( IsAlive() && ( pev->health - flDamage ) <= 0.0f && pevAttacker != NULL )
+	{
+		CBaseEntity *pKiller = CBaseEntity::Instance( pevAttacker );
+		if( pKiller && ( pKiller->IsPlayer() || ( pKiller->pev->flags & FL_MONSTER ) ) )
+		{
+			m_flCanBeRevivedUntil = gpGlobals->time + 15.0f;
+		}
+	}
+
 	return CSquadMonster::TakeDamage( pevInflictor, pevAttacker, flDamage, bitsDamageType );
 }
 
@@ -1300,6 +1311,7 @@ void CHGrunt::Spawn()
 	m_hReviveTarget		= NULL;
 	m_flNextReviveCheck	= gpGlobals->time + 3.0f;
 	m_flReviveEndTime	= 0.0f;
+	m_flCanBeRevivedUntil	= 0.0f;
 	m_flNextSoundScan	= gpGlobals->time + 2.0f;
 	m_flNextSatchelScan	= gpGlobals->time + 0.5f;
 
@@ -1464,9 +1476,16 @@ void CHGrunt::StartTask( Task_t *pTask )
 	case TASK_GRUNT_MOVE_TACTICAL:
 		{
 			if( BuildRoute( m_vecTacticalGoal, bits_MF_TO_LOCATION, NULL ) )
+			{
 				TaskComplete();
+			}
 			else
+			{
+				m_hReviveTarget = NULL;
+				m_flNextReviveCheck = gpGlobals->time + 8.0f;
+				m_flNextTacticalMove = gpGlobals->time + 4.0f;
 				TaskFail();
+			}
 		}
 		break;
 	case TASK_GRUNT_DROP_GRENADE:
@@ -2599,7 +2618,7 @@ Schedule_t *CHGrunt::GetSchedule( void )
 				}
 			}
 
-			// Medico: 1 solo soldado va a revivir a un companero caido (si no hay enemigo encima)
+			// Medico: 1 solo soldado va a revivir a un companero recien caido en combate
 			if( gpGlobals->time >= m_flNextReviveCheck && ( !m_hEnemy || ( m_hEnemy->pev->origin - pev->origin ).Length() > 260.0f ) )
 			{
 				m_flNextReviveCheck = gpGlobals->time + 3.0f;
@@ -2608,17 +2627,20 @@ Schedule_t *CHGrunt::GetSchedule( void )
 				{
 					if( pScan == this || !FClassnameIs( pScan->pev, "monster_human_grunt" ) )
 						continue;
-					if( pScan->IsAlive() || pScan->pev->deadflag != DEAD_DEAD || ( pScan->pev->effects & EF_NODRAW ) || pScan->pev->modelindex == 0 )
+					CHGrunt *pDeadGrunt = (CHGrunt *)pScan;
+					if( pDeadGrunt->IsAlive() || pDeadGrunt->pev->deadflag != DEAD_DEAD || ( pDeadGrunt->pev->effects & EF_NODRAW ) || pDeadGrunt->pev->modelindex == 0 )
+						continue;
+					if( pDeadGrunt->m_flCanBeRevivedUntil <= 0.0f || gpGlobals->time > pDeadGrunt->m_flCanBeRevivedUntil )
 						continue;
 					// Verificar que ningun otro soldado ya lo este reviviendo
 					BOOL bClaimed = FALSE;
 					CBaseEntity *pOther = NULL;
-					while( ( pOther = UTIL_FindEntityInSphere( pOther, pScan->pev->origin, 700.0f ) ) != NULL )
+					while( ( pOther = UTIL_FindEntityInSphere( pOther, pDeadGrunt->pev->origin, 700.0f ) ) != NULL )
 					{
 						if( pOther == this || !pOther->IsAlive() || !FClassnameIs( pOther->pev, "monster_human_grunt" ) )
 							continue;
 						CHGrunt *pMedic = (CHGrunt *)pOther;
-						if( pMedic->m_hReviveTarget.Get() == pScan->edict() )
+						if( pMedic->m_hReviveTarget.Get() == pDeadGrunt->edict() )
 						{
 							bClaimed = TRUE;
 							break;
@@ -2626,8 +2648,9 @@ Schedule_t *CHGrunt::GetSchedule( void )
 					}
 					if( !bClaimed )
 					{
-						m_hReviveTarget = pScan;
-						m_vecTacticalGoal = pScan->pev->origin;
+						m_hReviveTarget = pDeadGrunt;
+						m_vecTacticalGoal = pDeadGrunt->pev->origin;
+						m_flNextReviveCheck = gpGlobals->time + 8.0f;
 						return GetScheduleOfType( SCHED_GRUNT_REVIVE_ALLY );
 					}
 				}
@@ -2659,6 +2682,7 @@ Schedule_t *CHGrunt::GetSchedule( void )
 				float flMaxHP = ( pev->max_health > 0.0f ) ? pev->max_health : gSkillData.hgruntHealth;
 				if( pev->health <= flMaxHP * 0.40f && m_hEnemy != 0 && gpGlobals->time >= m_flNextTacticalMove )
 				{
+					m_flNextTacticalMove = gpGlobals->time + 3.0f;
 					CBaseEntity *pAlly = FindCoverAlly();
 					if( pAlly )
 					{
@@ -2667,7 +2691,6 @@ Schedule_t *CHGrunt::GetSchedule( void )
 						if( vecAway.Length() > 1.0f )
 						{
 							m_vecTacticalGoal = pAlly->pev->origin + vecAway.Normalize() * 90.0f;
-							m_flNextTacticalMove = gpGlobals->time + 3.0f;
 							if( ( m_vecTacticalGoal - pev->origin ).Length() > 95.0f )
 								return GetScheduleOfType( SCHED_GRUNT_MOVE_TACTICAL );
 						}
